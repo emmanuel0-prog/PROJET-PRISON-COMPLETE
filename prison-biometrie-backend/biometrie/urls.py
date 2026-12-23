@@ -1,8 +1,10 @@
+from django.urls import path, include
 from rest_framework.routers import DefaultRouter
-from .views import EmpreinteViewSet, FaceViewSet
+from .views import ReconnaissanceFacialeViewSet
 
 router = DefaultRouter()
-router.register("empreintes", EmpreinteViewSet)
-router.register("faces", FaceViewSet)
+router.register(r'reconnaissance-faciale', ReconnaissanceFacialeViewSet)
 
-urlpatterns = router.urls
+urlpatterns = [
+    path('', include(router.urls)),
+]

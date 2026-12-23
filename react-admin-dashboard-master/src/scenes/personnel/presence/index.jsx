@@ -1,7 +1,6 @@
-import React, { useState, useEffect } from "react";
-import axios from "axios";
+import React, { useState, useEffect, useRef } from "react";
 import {
-  Box, Typography, useTheme, alpha, Button, Grid, 
+  Box, Typography, useTheme, alpha, Button, Grid, TextField, Alert,
   Avatar, Chip, Stack, LinearProgress, Paper, IconButton,
   Dialog, DialogContent, CircularProgress
 } from "@mui/material";
@@ -31,19 +30,20 @@ const RDC_RED = "#CE1126";
 
 /* ---------------- COMPOSANT STAT CARD ---------------- */
 const StatBox = ({ title, value, icon, color }) => {
+  const theme = useTheme();
   return (
     <Paper sx={{
       p: 2.5, borderRadius: "16px", flex: 1,
       borderLeft: `6px solid ${color}`,
-      background: "#fff",
-      boxShadow: "0 10px 20px rgba(0,0,0,0.05)"
+      background: theme.palette.background.paper,
+      boxShadow: theme.palette.mode === "dark" ? "0 10px 20px rgba(0,0,0,0.2)" : "0 10px 20px rgba(0,0,0,0.05)"
     }}>
       <Box display="flex" justifyContent="space-between" alignItems="center">
         <Box>
           <Typography variant="caption" sx={{ color: "text.secondary", fontWeight: 800, textTransform: "uppercase" }}>
             {title}
           </Typography>
-          <Typography variant="h3" sx={{ fontWeight: 900, mt: 0.5, color: "#1a1a1a" }}>{value}</Typography>
+          <Typography variant="h3" sx={{ fontWeight: 900, mt: 0.5, color: "text.primary" }}>{value}</Typography>
         </Box>
         <Box sx={{ p: 1.5, borderRadius: "12px", bgcolor: alpha(color, 0.1), color: color }}>
           {icon}
@@ -60,6 +60,16 @@ const PresencePersonnel = () => {
   const [loading, setLoading] = useState(true);
   const [openScan, setOpenScan] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [matricule, setMatricule] = useState("");
+  const [scanImage, setScanImage] = useState(null);
+  const [scanPreview, setScanPreview] = useState("");
+  const [cameraError, setCameraError] = useState("");
+  const [cameraRetry, setCameraRetry] = useState(0);
+  const [scanError, setScanError] = useState("");
+  const [scanMessage, setScanMessage] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const videoRef = useRef(null);
+  const streamRef = useRef(null);
   const [stats, setStats] = useState({ presents: 0, retards: 0, absents: 0, taux: "0%" });
   const [alerteCritique, setAlerteCritique] = useState(false);
 
@@ -72,14 +82,16 @@ const PresencePersonnel = () => {
   const fetchData = async () => {
     try {
       setLoading(true);
+      setLoadError("");
       const [resPointages, resStats] = await Promise.all([
         api.get("/pointages/"),
         api.get("/pointages/statistiques_du_jour/")
       ]);
       
-      const formattedRows = resPointages.data.map(p => ({
+      const pointages = Array.isArray(resPointages.data) ? resPointages.data : resPointages.data?.results || [];
+      const formattedRows = pointages.map(p => ({
         id: p.id,
-        nom: `${p.nom_agent} ${p.postnom_agent}`,
+        nom: [p.nom_agent, p.postnom_agent, p.prenom_agent].filter(Boolean).join(" "),
         matricule: p.matricule_agent,
         arrivee: p.heure_arrivee ? p.heure_arrivee.substring(0, 5) : "--:--",
         statut: p.statut,
@@ -91,8 +103,9 @@ const PresencePersonnel = () => {
       const tauxCalculé = total > 0 ? Math.round(((resStats.data.presents + resStats.data.retards) / total) * 100) : 0;
       setStats({ ...resStats.data, taux: `${tauxCalculé}%` });
       setAlerteCritique((resStats.data.presents + resStats.data.retards) < 5);
-    } catch (err) {
-      console.error("Erreur", err);
+    } catch (error) {
+      console.error("Erreur", error);
+      setLoadError("Le journal de présence n’a pas pu être chargé.");
     } finally {
       setLoading(false);
     }
@@ -100,17 +113,103 @@ const PresencePersonnel = () => {
 
   useEffect(() => { fetchData(); }, []);
 
-  const handleSimulateScan = async () => {
+  useEffect(() => {
+    if (!scanImage) {
+      setScanPreview("");
+      return undefined;
+    }
+    const previewUrl = URL.createObjectURL(scanImage);
+    setScanPreview(previewUrl);
+    return () => URL.revokeObjectURL(previewUrl);
+  }, [scanImage]);
+
+  useEffect(() => {
+    if (!openScan) return undefined;
+    let active = true;
+    const openCamera = async () => {
+      setCameraError("");
+      setScanImage(null);
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setCameraError("La caméra nécessite un navigateur compatible et une origine HTTPS ou localhost.");
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false });
+        if (!active) {
+          stream.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        streamRef.current = stream;
+        if (videoRef.current) videoRef.current.srcObject = stream;
+      } catch (error) {
+        const message = error?.name === "NotAllowedError"
+          ? "Autorisez l’accès à la caméra dans les paramètres du navigateur, puis réessayez."
+          : error?.name === "NotFoundError"
+            ? "Aucune caméra n’est disponible sur cet appareil."
+            : "La caméra est indisponible. Vérifiez qu’elle n’est pas utilisée par une autre application.";
+        setCameraError(message);
+      }
+    };
+    openCamera();
+    return () => {
+      active = false;
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    };
+  }, [openScan, cameraRetry]);
+
+  const captureScanImage = () => {
+    const video = videoRef.current;
+    if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+      setScanError("La vidéo n’est pas prête. Vérifiez la caméra puis réessayez.");
+      return;
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const context = canvas.getContext("2d");
+    if (!context) {
+      setScanError("Impossible de préparer la capture de la caméra.");
+      return;
+    }
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        setScanError("La capture de l’image a échoué. Reprenez la photo.");
+        return;
+      }
+      setScanImage(new File([blob], "pointage-facial.jpg", { type: "image/jpeg" }));
+      setScanError("");
+    }, "image/jpeg", 0.9);
+  };
+
+  const handleScan = async () => {
+    if (!matricule.trim()) {
+      setScanError("Saisissez le matricule de l’agent.");
+      return;
+    }
+    if (!scanImage) {
+      setScanError("Prenez d’abord une photo devant la caméra.");
+      return;
+    }
     setScanning(true);
+    setScanError("");
+    setScanMessage("");
     try {
-      await api.post("/pointages/scanner/", { matricule: "AP-2093" });
-      setTimeout(() => {
-        setScanning(false);
-        setOpenScan(false);
-        fetchData();
-      }, 1500);
-    } catch (err) {
-      alert("Erreur de scan");
+      const payload = new FormData();
+      payload.append("matricule", matricule.trim());
+      payload.append("image", scanImage);
+      const response = await api.post("/pointages/scanner/", payload, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      setScanMessage(response.data?.message || `${response.data?.agent || "Agent"} : pointage accepté (${response.data?.statut || "enregistré"}).`);
+      await fetchData();
+      setOpenScan(false);
+      setMatricule("");
+      setScanImage(null);
+    } catch (error) {
+      setScanError(error.response?.data?.error || error.response?.data?.detail || "La vérification biométrique a échoué.");
+    } finally {
       setScanning(false);
     }
   };
@@ -136,7 +235,7 @@ const PresencePersonnel = () => {
       field: "arrivee", 
       headerName: "Heure Arrivée", 
       width: 130,
-      renderCell: (params) => <Typography variant="body2" fontWeight={700} color="#1a1a1a">{params.value}</Typography>
+      renderCell: (params) => <Typography variant="body2" fontWeight={700} color="text.primary">{params.value}</Typography>
     },
     {
       field: "statut",
@@ -167,7 +266,7 @@ const PresencePersonnel = () => {
   ];
 
   return (
-    <Box sx={{ p: 4, bgcolor: "#f4f7f9", minHeight: "100vh" }}>
+    <Box sx={{ p: { xs: 2, md: 4 }, bgcolor: "background.default", minHeight: "100vh" }}>
       
       {/* HEADER OFFICIEL AVEC DATE ET LOGOS */}
       <Box display="flex" justifyContent="space-between" alignItems="center" mb={4}>
@@ -192,7 +291,7 @@ const PresencePersonnel = () => {
           <Box sx={{ textAlign: 'right' }}>
             <Stack direction="row" spacing={1} alignItems="center" justifyContent="flex-end">
               <AccessTimeOutlined sx={{ color: RDC_BLUE, fontSize: 28 }} />
-              <Typography variant="h4" fontWeight={900} sx={{ color: "#1a1a1a" }}>
+              <Typography variant="h4" fontWeight={900} sx={{ color: "text.primary" }}>
                 {currentTime.toLocaleTimeString("fr-FR", { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
               </Typography>
             </Stack>
@@ -215,10 +314,12 @@ const PresencePersonnel = () => {
         <StatBox title="Taux de présence" value={stats.taux} icon={<HistoryToggleOffOutlined />} color={RDC_BLUE} />
       </Stack>
 
+      {loadError && <Alert severity="error" sx={{ mb: 2 }}>{loadError}</Alert>}
+      {scanMessage && <Alert severity="success" sx={{ mb: 2 }}>{scanMessage}</Alert>}
       <Grid container spacing={3}>
         <Grid item xs={12} lg={8}>
-          <Paper sx={{ borderRadius: "16px", overflow: "hidden", border: "1px solid #e0e0e0" }}>
-            <Box p={2} bgcolor="#fff" borderBottom="1px solid #eee" display="flex" justifyContent="space-between" alignItems="center">
+          <Paper sx={{ borderRadius: "16px", overflow: "hidden", border: "1px solid", borderColor: "divider" }}>
+            <Box p={2} bgcolor="background.paper" borderBottom="1px solid" borderColor="divider" display="flex" justifyContent="space-between" alignItems="center">
                <Typography variant="body1" fontWeight={800}>Journal de l'Unité Biométrique</Typography>
                <Button onClick={() => setOpenScan(true)} size="small" variant="contained" sx={{ bgcolor: RDC_BLUE, fontWeight: 800 }}>
                  Nouveau Pointage
@@ -230,14 +331,14 @@ const PresencePersonnel = () => {
                 columns={columns}
                 loading={loading}
                 localeText={frFR.components.MuiDataGrid.defaultProps.localeText}
-                sx={{ border: "none", "& .MuiDataGrid-columnHeader": { bgcolor: "#f8f9fa" } }}
+                sx={{ border: "none", bgcolor: "background.paper", color: "text.primary", "& .MuiDataGrid-columnHeader": { bgcolor: theme.palette.mode === "dark" ? "#22344A" : "#f8f9fa" } }}
               />
             </Box>
           </Paper>
         </Grid>
 
         <Grid item xs={12} lg={4}>
-          <Paper sx={{ p: 3, borderRadius: "16px", height: "100%", bgcolor: "#fff" }}>
+          <Paper sx={{ p: 3, borderRadius: "16px", height: "100%", bgcolor: "background.paper" }}>
             <Typography variant="h6" fontWeight={800} mb={3}>Analyse de Sécurité</Typography>
             
             <Stack spacing={4}>
@@ -248,7 +349,7 @@ const PresencePersonnel = () => {
                             {stats.presents} AGENTS ACTIFS
                         </Typography>
                     </Box>
-                    <LinearProgress variant="determinate" value={Math.min(stats.presents * 20, 100)} sx={{ height: 10, borderRadius: 5, bgcolor: "#eee", "& .MuiLinearProgress-bar": { bgcolor: alerteCritique ? RDC_RED : RDC_BLUE } }} />
+                    <LinearProgress variant="determinate" value={Math.min(stats.presents * 20, 100)} sx={{ height: 10, borderRadius: 5, bgcolor: theme.palette.action.hover, "& .MuiLinearProgress-bar": { bgcolor: alerteCritique ? RDC_RED : RDC_BLUE } }} />
                 </Box>
 
                 <AnimatePresence>
@@ -297,16 +398,43 @@ const PresencePersonnel = () => {
                 <FingerprintOutlined sx={{ fontSize: 45 }} />
               </Avatar>
               <Box>
-                <Typography variant="h5" fontWeight={900}>SCANNER REQUIS</Typography>
-                <Typography variant="body2" color="text.secondary">Placez l'index sur le terminal</Typography>
+                <Typography variant="h5" fontWeight={900}>POINTAGE BIOMÉTRIQUE</Typography>
+                <Typography variant="body2" color="text.secondary">Saisissez le matricule puis capturez le visage pour vérification.</Typography>
               </Box>
-              <Button 
-                variant="contained" 
-                fullWidth 
-                onClick={handleSimulateScan}
-                sx={{ bgcolor: "#1a1a1a", fontWeight: 800, py: 1.5 }}
+              <TextField
+                fullWidth
+                label="Matricule de l’agent"
+                value={matricule}
+                onChange={(event) => setMatricule(event.target.value)}
+                autoComplete="off"
+              />
+              {cameraError ? (
+                <Stack spacing={1} sx={{ width: "100%" }}>
+                  <Alert severity="warning">{cameraError}</Alert>
+                  <Button variant="outlined" onClick={() => setCameraRetry((count) => count + 1)}>
+                    Réessayer l’accès caméra
+                  </Button>
+                </Stack>
+              ) : (
+                <Box sx={{ width: "100%", bgcolor: "#000", borderRadius: 2, overflow: "hidden" }}>
+                  {scanImage ? (
+                    <Box component="img" src={scanPreview} alt="Capture biométrique" sx={{ width: "100%", display: "block" }} />
+                  ) : (
+                    <Box component="video" ref={videoRef} autoPlay playsInline sx={{ width: "100%", display: "block" }} />
+                  )}
+                </Box>
+              )}
+              {scanError && <Alert severity="error" sx={{ width: "100%" }}>{scanError}</Alert>}
+              {!cameraError && !scanImage && <Button variant="outlined" fullWidth onClick={captureScanImage}>Capturer l’image</Button>}
+              {scanImage && <Button variant="outlined" fullWidth onClick={() => setScanImage(null)}>Reprendre la photo</Button>}
+              <Button
+                variant="contained"
+                fullWidth
+                onClick={handleScan}
+                disabled={scanning || Boolean(cameraError) || !scanImage}
+                sx={{ bgcolor: RDC_BLUE, fontWeight: 800, py: 1.5 }}
               >
-                Simuler Authentification
+                Vérifier et enregistrer le pointage
               </Button>
             </Stack>
           )}

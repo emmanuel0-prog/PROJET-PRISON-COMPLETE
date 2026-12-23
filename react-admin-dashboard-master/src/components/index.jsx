@@ -7,6 +7,7 @@ import StreamChart from "./StreamChart";
 import GeographyChart from "./GeographyChart";
 import ProgressCircle from "./ProgressCircle";
 import StatBox from "./StatBox";
+import { GouvPage, GouvCard, GouvStatus } from "./GouvPage";
 
 export {
   Header,
@@ -18,4 +19,7 @@ export {
   GeographyChart,
   ProgressCircle,
   StatBox,
+  GouvPage,
+  GouvCard,
+  GouvStatus,
 };

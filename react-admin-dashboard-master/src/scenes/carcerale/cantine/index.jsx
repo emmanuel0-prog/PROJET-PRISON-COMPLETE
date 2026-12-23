@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef } from "react";
-import axios from "axios";
 import {
   Box, Typography, useTheme, alpha, Button, Grid, 
   Stack, Paper, IconButton, TextField, InputAdornment, 
@@ -20,7 +19,6 @@ import {
 } from "@mui/icons-material";
 import api from "../../../api";
 
-// URL DE BASE DE TON API DJANGO (À adapter côté backend)
 const API_URL = "/stocks";
 
 // --- COMPOSANT REÇU OFFICIEL (Bon de Mouvement) ---
@@ -110,19 +108,21 @@ const GestionStocks = () => {
   }, []);
 
   const fetchInventory = () => {
-    // Remplacer par ton vrai endpoint
-    api.get(`${API_URL}/articles/`)
-      .then(res => setInventory(res.data))
+    setLoading(true);
+    return api.get(`${API_URL}/articles/`)
+      .then(res => {
+        const data = res.data;
+        setInventory(Array.isArray(data) ? data : Array.isArray(data?.results) ? data.results : []);
+      })
       .catch(err => {
-        console.error("Erreur chargement inventaire:", err);
-        // Données fictives de test si l'API n'est pas prête
-        setInventory([
-          { id: 1, nom: "Riz (Sacs 50kg)", categorie: "Alimentation", quantite: 120, seuil_alerte: 20, unite: "Sacs" },
-          { id: 2, nom: "Paracétamol", categorie: "Médical", quantite: 15, seuil_alerte: 50, unite: "Boîtes" },
-          { id: 3, nom: "Uniformes Détenus", categorie: "Équipement", quantite: 500, seuil_alerte: 100, unite: "Unités" },
-          { id: 4, nom: "Haricots", categorie: "Alimentation", quantite: 5, seuil_alerte: 30, unite: "Sacs" },
-        ]);
-      });
+        setInventory([]);
+        setFeedback({
+          open: true,
+          message: err.response?.data?.detail || "Impossible de charger l'inventaire depuis le serveur.",
+          severity: "error"
+        });
+      })
+      .finally(() => setLoading(false));
   };
 
   // --- LOGIQUE IMPRESSION ---
@@ -132,75 +132,58 @@ const GestionStocks = () => {
   });
 
   // --- VALIDATION MOUVEMENT ---
-  const handleMouvement = () => {
-    if (!selectedArticle || !mvtQty || isNaN(mvtQty) || mvtQty <= 0 || !mvtMotif) {
+  const handleMouvement = async () => {
+    const quantity = Number(mvtQty);
+    if (!selectedArticle || !Number.isInteger(quantity) || quantity <= 0 || !mvtMotif.trim()) {
       setFeedback({ open: true, message: "Veuillez remplir tous les champs correctement.", severity: "warning" });
       return;
     }
 
-    if (mvtType === "SORTIE" && parseInt(mvtQty) > selectedArticle.quantite) {
+    if (mvtType === "SORTIE" && quantity > selectedArticle.quantite) {
       setFeedback({ open: true, message: "Stock insuffisant pour cette sortie !", severity: "error" });
       return;
     }
 
     setLoading(true);
+    try {
+      const { data } = await api.post(`${API_URL}/mouvement/`, {
+        article_id: selectedArticle.id,
+        type_mouvement: mvtType,
+        quantite: quantity,
+        motif: mvtMotif.trim()
+      });
 
-    const payload = {
-      article_id: selectedArticle.id,
-      type_mouvement: mvtType,
-      quantite: parseInt(mvtQty),
-      motif: mvtMotif
-    };
-
-    // Remplacer par ton vrai endpoint de création de mouvement
-    api.post(`${API_URL}/mouvement/`, payload)
-      .then(res => {
-        const data = res.data;
-        
-        // Préparer le reçu
-        setLastTransaction({
-          id_trans: data.transaction_id || Math.floor(Math.random() * 100000), // Faux ID pour le test
+      setLastTransaction({
+          id_trans: data.transaction_id,
           type: mvtType,
           article_nom: selectedArticle.nom,
           categorie: selectedArticle.categorie,
-          quantite: mvtQty,
+          quantite: quantity,
           unite: selectedArticle.unite,
-          motif: mvtMotif
-        });
-
-        // Feedback & Impression
-        setFeedback({ open: true, message: "Mouvement enregistré avec succès !", severity: "success" });
-        
-        // Rafraichir le tableau et réinitialiser le formulaire
-        fetchInventory();
-        setMvtQty("");
-        setMvtMotif("");
-        setSelectedArticle(null);
-
-        setTimeout(() => {
-          handlePrint();
-        }, 500);
-      })
-      .catch(err => {
-        // En cas d'erreur de l'API (ou pour simuler le succès sans API)
-        const newQty = mvtType === "ENTRÉE" 
-          ? selectedArticle.quantite + parseInt(mvtQty) 
-          : selectedArticle.quantite - parseInt(mvtQty);
-        
-        // Simulation locale du state si pas d'API
-        setInventory(inventory.map(item => item.id === selectedArticle.id ? { ...item, quantite: newQty } : item));
-        setLastTransaction({ id_trans: "SIM-" + Date.now().toString().slice(-4), type: mvtType, article_nom: selectedArticle.nom, categorie: selectedArticle.categorie, quantite: mvtQty, unite: selectedArticle.unite, motif: mvtMotif });
-        setFeedback({ open: true, message: "[Mode Local] Mouvement enregistré.", severity: "success" });
-        setMvtQty(""); setMvtMotif(""); setSelectedArticle(null);
-        setTimeout(() => handlePrint(), 500);
-      })
-      .finally(() => setLoading(false));
+          motif: mvtMotif.trim(),
+          nouveau_solde: data.nouveau_solde
+      });
+      setFeedback({ open: true, message: `Mouvement enregistré. Nouveau stock : ${data.nouveau_solde} ${selectedArticle.unite}.`, severity: "success" });
+      setMvtQty("");
+      setMvtMotif("");
+      setSelectedArticle(null);
+      await fetchInventory();
+      setTimeout(() => handlePrint(), 500);
+    } catch (err) {
+      setFeedback({
+        open: true,
+        message: err.response?.data?.error || err.response?.data?.detail || "Le mouvement n'a pas été enregistré.",
+        severity: "error"
+      });
+    } finally {
+      setLoading(false);
+    }
   };
 
   // Filtrage
-  const filteredInventory = inventory.filter(item => 
-    item.nom.toLowerCase().includes(searchTerm.toLowerCase()) || 
-    item.categorie.toLowerCase().includes(searchTerm.toLowerCase())
+  const filteredInventory = inventory.filter(item =>
+    item.nom?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+    item.categorie?.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
   // Stats rapides
@@ -296,6 +279,7 @@ const GestionStocks = () => {
               <DataGrid
                 rows={filteredInventory}
                 columns={columns}
+                loading={loading}
                 localeText={frFR.components.MuiDataGrid.defaultProps.localeText}
                 hideFooter
                 autoHeight

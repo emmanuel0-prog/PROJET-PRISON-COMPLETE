@@ -1,14 +1,12 @@
 import React, { useState, useEffect, useMemo } from "react";
 import {
-  Box, Paper, Typography, CircularProgress,
+  Box, Paper, Typography, CircularProgress, Alert,
   Chip, useTheme, alpha, Divider, Grid, MenuItem, Select, Button, Avatar, LinearProgress
 } from "@mui/material";
 import { 
   MapOutlined, SecurityOutlined, PrintOutlined, 
   WarningAmberOutlined, CheckCircleOutline, ErrorOutline 
 } from "@mui/icons-material";
-import axios from "axios";
-
 // 🗺️ Leaflet & Cartographie
 import { MapContainer, TileLayer, Marker, Popup, ZoomControl, useMap } from "react-leaflet";
 import MarkerClusterGroup from "react-leaflet-cluster";
@@ -41,6 +39,14 @@ const RDC_BLUE = "#007FFF";
 const RDC_YELLOW = "#F7D618";
 const RED = "#FF3D00";
 const GREEN = "#00E676";
+const getProvince = (prison) => prison.province_nom || prison.adresse || prison.ville_nom || "";
+const hasCoordinates = (prison) => {
+  const lat = Number(prison.latitude);
+  const lon = Number(prison.longitude);
+  return prison.latitude !== null && prison.latitude !== "" && prison.latitude !== undefined
+    && prison.longitude !== null && prison.longitude !== "" && prison.longitude !== undefined
+    && Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
+};
 
 // 🧩 Composant enfant pour la Heatmap (Méthode propre React-Leaflet)
 const HeatmapLayer = ({ heatData }) => {
@@ -61,6 +67,7 @@ const CartePrisons = () => {
   const [detenus, setDetenus] = useState([]);
   const [province, setProvince] = useState("ALL");
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
 
   // 🌍 Fonds de carte
   const mapTileUrl = isDark
@@ -75,10 +82,12 @@ const CartePrisons = () => {
           api.get("/prisons/"),
           api.get("/detenus/")
         ]);
-        setPrisons(Array.isArray(pRes.data) ? pRes.data : []);
-        setDetenus(Array.isArray(dRes.data) ? dRes.data : []);
-      } catch (e) {
-        console.error("Erreur API :", e);
+        const asList = (data) => Array.isArray(data) ? data : Array.isArray(data?.results) ? data.results : [];
+        setPrisons(asList(pRes.data));
+        setDetenus(asList(dRes.data));
+      } catch (error) {
+        console.error("Erreur API :", error);
+        setLoadError("Impossible de charger les établissements et les effectifs. Vérifiez la connexion puis réessayez.");
       } finally {
         setLoading(false);
       }
@@ -87,31 +96,33 @@ const CartePrisons = () => {
   }, []);
 
   // 🔥 LISTE DES PROVINCES
-  const provinces = [...new Set(prisons.map(p => p.adresse).filter(Boolean))];
+  const provinces = [...new Set(prisons.map(getProvince).filter(Boolean))];
 
-  // 🔥 CALCUL STATISTIQUES (useMemo pour optimiser)
   const stats = useMemo(() => {
     return prisons
-      .filter(p => province === "ALL" || p.adresse === province)
+      .filter(p => province === "ALL" || getProvince(p) === province)
       .map(p => {
-        const nb = detenus.filter(d => d.prison === p.id).length;
-        const capacite = p.capacite || 1; // Éviter division par zéro
-        const taux = (nb / capacite) * 100;
+        const nb = detenus.filter((d) => {
+          const prisonId = d.prison && typeof d.prison === "object" ? d.prison.id : d.prison ?? d.prison_id;
+          return String(prisonId) === String(p.id);
+        }).length;
+        const capacite = Number(p.capacite) || 0;
+        const taux = capacite > 0 ? (nb / capacite) * 100 : null;
         
         return {
           ...p,
           nb,
           libre: p.capacite - nb,
-          taux
+          taux,
+          province: getProvince(p),
         };
       });
   }, [prisons, detenus, province]);
 
-  // 🔥 DONNÉES HEATMAP
   const heatData = useMemo(() => {
     return stats
-      .filter(p => p.latitude && p.longitude)
-      .map(p => [Number(p.latitude), Number(p.longitude), p.taux / 100]); // Intensité selon le taux
+      .filter(p => hasCoordinates(p) && p.taux !== null)
+      .map(p => [Number(p.latitude), Number(p.longitude), Math.min(p.taux / 100, 1)]);
   }, [stats]);
 
   // 📊 DONNÉES GRAPHIQUE
@@ -121,7 +132,7 @@ const CartePrisons = () => {
       {
         label: "Taux d'occupation (%)",
         data: stats.map(p => p.taux),
-        backgroundColor: stats.map(p => p.taux > 100 ? RED : p.taux > 80 ? RDC_YELLOW : RDC_BLUE),
+        backgroundColor: stats.map(p => p.taux === null ? "#94A3B8" : p.taux > 100 ? RED : p.taux > 80 ? RDC_YELLOW : RDC_BLUE),
         borderRadius: 4,
       }
     ]
@@ -184,6 +195,7 @@ const CartePrisons = () => {
         </Box>
       </Paper>
 
+      {loadError && <Alert severity="error" sx={{ mb: 3 }}>{loadError}</Alert>}
       <Grid container spacing={3}>
         {/* 🎛️ FILTRES & CARTE */}
         <Grid item xs={12} lg={8}>
@@ -195,10 +207,20 @@ const CartePrisons = () => {
               <Box sx={{ minWidth: 250 }}>
                 <Select fullWidth size="small" value={province} onChange={(e) => setProvince(e.target.value)} sx={{ borderRadius: "10px", fontWeight: 700 }}>
                   <MenuItem value="ALL">TOUTES LES PROVINCES</MenuItem>
-                  {provinces.map((p, i) => <MenuItem key={i} value={p}>{p}</MenuItem>)}
+                  {provinces.map((p) => <MenuItem key={p} value={p}>{p}</MenuItem>)}
                 </Select>
               </Box>
             </Box>
+            {stats.length > 0 && stats.every((prison) => !hasCoordinates(prison)) && (
+              <Alert severity="warning" sx={{ mb: 2 }}>
+                Aucun établissement de cette sélection n’a de coordonnées valides. Complétez la latitude et la longitude dans la fiche de chaque prison.
+              </Alert>
+            )}
+            {stats.some((prison) => !hasCoordinates(prison)) && (
+              <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>
+                {stats.filter((prison) => !hasCoordinates(prison)).length} établissement(s) sans coordonnées valides ne peuvent pas être placés sur la carte.
+              </Typography>
+            )}
 
             {/* 🗺️ MAP CONTAINER */}
             <Box sx={{ height: "600px", borderRadius: "12px", overflow: "hidden", border: `1px solid ${alpha(isDark ? '#fff' : '#000', 0.1)}` }}>
@@ -208,7 +230,7 @@ const CartePrisons = () => {
                 <HeatmapLayer heatData={heatData} />
 
                 <MarkerClusterGroup>
-                  {stats.filter(p => p.latitude && p.longitude).map((p, index) => (
+                  {stats.filter(hasCoordinates).map((p, index) => (
                     <Marker key={p.id || index} position={[Number(p.latitude), Number(p.longitude)]}>
                       <Popup>
                         <Box sx={{ minWidth: 220, p: 1 }}>
@@ -229,12 +251,12 @@ const CartePrisons = () => {
                             <Box display="flex" justifyContent="space-between" mb={0.5}>
                               <Typography variant="caption" fontWeight={700}>Occupation</Typography>
                               <Typography variant="caption" fontWeight={900} color={p.taux > 100 ? RED : "inherit"}>
-                                {p.taux.toFixed(1)}%
+                                {p.taux === null ? "Capacité inconnue" : `${p.taux.toFixed(1)}%`}
                               </Typography>
                             </Box>
                             <LinearProgress 
                               variant="determinate" 
-                              value={Math.min(p.taux, 100)} 
+                              value={Math.min(p.taux || 0, 100)}
                               sx={{ height: 8, borderRadius: 4, bgcolor: alpha(isDark ? '#fff' : '#000', 0.1), '& .MuiLinearProgress-bar': { bgcolor: p.taux > 100 ? RED : p.taux > 80 ? RDC_YELLOW : GREEN } }}
                             />
                           </Box>
@@ -262,15 +284,17 @@ const CartePrisons = () => {
               📝 Synthèse IA (Alertes)
             </Typography>
 
-            {stats.sort((a, b) => b.taux - a.taux).map(p => (
-              <Box key={p.id} mb={2} p={1.5} sx={{ bgcolor: alpha(p.taux > 100 ? RED : p.taux > 80 ? RDC_YELLOW : GREEN, 0.05), borderRadius: "8px", borderLeft: `4px solid ${p.taux > 100 ? RED : p.taux > 80 ? RDC_YELLOW : GREEN}` }}>
+            {stats.slice().sort((a, b) => (b.taux ?? -1) - (a.taux ?? -1)).map(p => (
+              <Box key={p.id} mb={2} p={1.5} sx={{ bgcolor: alpha(p.taux === null ? "#94A3B8" : p.taux > 100 ? RED : p.taux > 80 ? RDC_YELLOW : GREEN, 0.05), borderRadius: "8px", borderLeft: `4px solid ${p.taux === null ? "#94A3B8" : p.taux > 100 ? RED : p.taux > 80 ? RDC_YELLOW : GREEN}` }}>
                 <Typography fontWeight={800} variant="subtitle2">{p.nom}</Typography>
                 <Box display="flex" alignItems="center" gap={1} mt={0.5}>
-                  {p.taux > 100 ? <ErrorOutline sx={{ color: RED, fontSize: 18 }} /> 
+                  {p.taux === null ? <ErrorOutline sx={{ color: "#64748B", fontSize: 18 }} />
+                    : p.taux > 100 ? <ErrorOutline sx={{ color: RED, fontSize: 18 }} />
                     : p.taux > 80 ? <WarningAmberOutlined sx={{ color: RDC_YELLOW, fontSize: 18 }} /> 
                     : <CheckCircleOutline sx={{ color: GREEN, fontSize: 18 }} />}
-                  <Typography variant="caption" fontWeight={600} color={p.taux > 100 ? RED : p.taux > 80 ? 'textSecondary' : GREEN}>
-                    {p.taux > 100 ? `SURPOPULATION CRITIQUE (${p.taux.toFixed(0)}%)` 
+                  <Typography variant="caption" fontWeight={600} color={p.taux === null ? "text.secondary" : p.taux > 100 ? RED : p.taux > 80 ? 'textSecondary' : GREEN}>
+                    {p.taux === null ? "Capacité non renseignée"
+                      : p.taux > 100 ? `SURPOPULATION CRITIQUE (${p.taux.toFixed(0)}%)`
                       : p.taux > 80 ? `Tension observée (${p.taux.toFixed(0)}%)` 
                       : `Capacité maîtrisée (${p.taux.toFixed(0)}%)`}
                   </Typography>

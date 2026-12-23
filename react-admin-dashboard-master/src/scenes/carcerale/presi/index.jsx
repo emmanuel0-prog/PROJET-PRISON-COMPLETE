@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from "react";
-import axios from "axios";
+import api from "../../../api";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import dayjs from "dayjs";
@@ -59,9 +59,9 @@ const SuiviMedical = () => {
     setLoading(true);
     try {
       const [resRows, resStats, resStock] = await Promise.all([
-        axios.get("http://localhost:8000/api/consultations/"),
-        axios.get("http://localhost:8000/api/medical-stats/"),
-        axios.get("http://localhost:8000/api/stock-medicaments/")
+        api.get("consultations/"),
+        api.get("medical-stats/"),
+        api.get("stock-medicaments/")
       ]);
       setRows(resRows.data);
       setStats({
@@ -82,7 +82,7 @@ const SuiviMedical = () => {
     setOpenDossier(true);
     setLoadingHist(true);
     try {
-      const res = await axios.get(`http://localhost:8000/api/medical/historique/${consultation.detenu}/`);
+      const res = await api.get(`medical/historique/${consultation.detenu}/`);
       setHistorique(res.data);
     } catch (e) { setHistorique([]); }
     setLoadingHist(false);
@@ -90,7 +90,7 @@ const SuiviMedical = () => {
 
   const handleAddPrescription = async (consultationId) => {
     try {
-      await axios.post("http://localhost:8000/api/prescrire/", {
+      await api.post("prescrire/", {
         consultation: consultationId,
         medicament: prescriptionForm.medicament,
         quantite: prescriptionForm.quantite
@@ -143,7 +143,7 @@ const SuiviMedical = () => {
         select
         size="small"
         value={p.value}
-        onChange={(e) => axios.post(`http://localhost:8000/api/consultations/${p.row.id}/update-status/`, {statut: e.target.value}).then(loadInitialData)}
+        onChange={(e) => api.post(`consultations/${p.row.id}/update-status/`, {statut: e.target.value}).then(loadInitialData)}
         variant="standard"
         InputProps={{ disableUnderline: true, sx: { fontSize: '0.75rem', fontWeight: 800 } }}
       >

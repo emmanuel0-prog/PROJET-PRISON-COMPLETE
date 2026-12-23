@@ -54,8 +54,7 @@ class ReconnaissanceFaciale(models.Model):
         related_name="face"
     )
 
-    face_id = models.CharField(
-        max_length=255,
+    face_id = models.JSONField(
         unique=True,
         help_text="Identifiant unique facial (vector / encoding)"
     )

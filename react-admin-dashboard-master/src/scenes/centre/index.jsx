@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useCallback } from "react";
-import axios from "axios";
 import {
   Box, Typography, alpha, Button, Grid, Paper, Stack, Snackbar, Alert, 
   IconButton, Table, TableBody, TableCell, TableContainer, TableHead, 
@@ -44,7 +43,7 @@ const CentreOperationsPénitentiaires = () => {
   const [activites, setActivites] = useState([]);
   const [rations, setRations] = useState([]);
   const [corvees, setCorvees] = useState([]);
-  const [corbeille, setCorbeille] = useState([]); // Simule les éléments supprimés
+  const [corbeille, setCorbeille] = useState([]);
 
   // Modal CRUD
   const [modalOpen, setModalOpen] = useState(false);
@@ -63,19 +62,29 @@ const CentreOperationsPénitentiaires = () => {
   const fetchAllData = useCallback(async () => {
     setLoading(true);
     try {
-      const [resAct, resRat, resCor] = await Promise.all([
+      const [resAct, resRat, resCor, resActTrash, resRatTrash, resCorTrash] = await Promise.all([
         api.get(`/activites/`),
         api.get(`/rations/`),
-        api.get(`/corvees/`)
+        api.get(`/corvees/`),
+        api.get(`/activites/corbeille/`),
+        api.get(`/rations/corbeille/`),
+        api.get(`/corvees/corbeille/`)
       ]);
-      
-      // Simulation: Filtrer ceux qui ont is_deleted=true pour la corbeille (si implémenté côté backend)
-      // Pour l'instant, on affiche tout dans les tabs principaux.
-      setActivites(resAct.data);
-      setRations(resRat.data);
-      setCorvees(resCor.data);
+
+      const asList = (response) => {
+        const data = response.data;
+        return Array.isArray(data) ? data : Array.isArray(data?.results) ? data.results : [];
+      };
+      setActivites(asList(resAct));
+      setRations(asList(resRat));
+      setCorvees(asList(resCor));
+      setCorbeille([
+        ...asList(resActTrash).map((item) => ({ ...item, _module: "activites" })),
+        ...asList(resRatTrash).map((item) => ({ ...item, _module: "rations" })),
+        ...asList(resCorTrash).map((item) => ({ ...item, _module: "corvees" }))
+      ]);
     } catch (err) {
-      showSnack("Erreur de connexion au QG", "error");
+      showSnack(err.response?.data?.detail || "Impossible de charger les opérations depuis le serveur.", "error");
     } finally {
       setLoading(false);
     }
@@ -108,6 +117,14 @@ const CentreOperationsPénitentiaires = () => {
   };
 
   const handleSubmit = async () => {
+    if (tabIndex === 1) {
+      const attendu = Number(formData.total_attendu);
+      const servi = Number(formData.total_servi);
+      if (!Number.isInteger(attendu) || !Number.isInteger(servi) || attendu < 0 || servi < 0 || servi > attendu) {
+        showSnack("Vérifiez les effectifs : le servi doit être un entier compris entre zéro et l'effectif attendu.", "error");
+        return;
+      }
+    }
     const endpoint = getEndpoint();
     try {
       if (editMode) {
@@ -127,18 +144,21 @@ const CentreOperationsPénitentiaires = () => {
   const handleDelete = async (id, moduleName) => {
     if (!window.confirm("Déplacer cet élément vers la corbeille ?")) return;
     try {
-      // NOTE: Remplacer delete par un patch({is_deleted: true}) si le backend le supporte.
-      // Ici on simule une suppression classique.
-      await axios.delete(`${API_BASE}/${moduleName}/${id}/`);
-      
-      // Simulation Corbeille Front-End (Dans la vraie vie, on fetch depuis l'API)
-      const deletedItem = [...activites, ...rations, ...corvees].find(i => i.id === id);
-      if(deletedItem) setCorbeille(prev => [...prev, { ...deletedItem, _module: moduleName }]);
-      
-      showSnack("Élément archivé dans la corbeille", "info");
-      fetchAllData();
+      await api.delete(`/${moduleName}/${id}/`);
+      showSnack("Élément déplacé dans la corbeille", "info");
+      await fetchAllData();
     } catch (error) {
-      showSnack("Erreur lors de la suppression", "error");
+      showSnack(error.response?.data?.detail || "Le déplacement vers la corbeille a échoué.", "error");
+    }
+  };
+
+  const handleRestore = async (item) => {
+    try {
+      await api.post(`/${item._module}/${item.id}/restaurer/`);
+      showSnack("Élément restauré");
+      await fetchAllData();
+    } catch (error) {
+      showSnack(error.response?.data?.detail || "La restauration a échoué.", "error");
     }
   };
 
@@ -170,8 +190,8 @@ const CentreOperationsPénitentiaires = () => {
             <MenuItem value="DINER">Dîner</MenuItem>
           </TextField>
         </Grid>
-        <Grid item xs={6}><TextField fullWidth type="number" label="Total Attendu" name="total_attendu" value={formData.total_attendu} onChange={handleChange} /></Grid>
-        <Grid item xs={6}><TextField fullWidth type="number" label="Total Servi" name="total_servi" value={formData.total_servi} onChange={handleChange} /></Grid>
+        <Grid item xs={6}><TextField fullWidth type="number" label="Total Attendu" name="total_attendu" value={formData.total_attendu} onChange={handleChange} inputProps={{ min: 0, step: 1 }} /></Grid>
+        <Grid item xs={6}><TextField fullWidth type="number" label="Total Servi" name="total_servi" value={formData.total_servi} onChange={handleChange} inputProps={{ min: 0, step: 1 }} /></Grid>
       </Grid>
     );
 
@@ -279,7 +299,12 @@ const CentreOperationsPénitentiaires = () => {
                 <TableRow key={rat.id}>
                   <TableCell>{new Date(rat.date).toLocaleDateString()}</TableCell>
                   <TableCell><Chip label={rat.repas} size="small" /></TableCell>
-                  <TableCell>{rat.total_servi} / {rat.total_attendu}</TableCell>
+                  <TableCell>
+                    <Typography fontWeight={800}>{rat.total_servi} / {rat.total_attendu}</Typography>
+                    <Typography variant="caption" color={rat.manquant > 0 ? "error.main" : "success.main"}>
+                      {rat.manquant > 0 ? `${rat.manquant} portions manquantes` : "Service complet"}
+                    </Typography>
+                  </TableCell>
                   <TableCell><TableActions item={rat} moduleName="rations" /></TableCell>
                 </TableRow>
               ))}
@@ -294,17 +319,28 @@ const CentreOperationsPénitentiaires = () => {
               ))}
 
               {/* CORBEILLE VUE */}
-              {tabIndex === 3 && corbeille.map((del, idx) => (
-                <TableRow key={idx}>
+              {tabIndex === 3 && corbeille.map((del) => (
+                <TableRow key={`${del._module}-${del.id}`}>
                   <TableCell><Chip label={del._module.toUpperCase()} color="error" size="small" /></TableCell>
                   <TableCell>{del.label || del.repas || "Archive inconnue"}</TableCell>
                   <TableCell align="right">
-                    <Button startIcon={<RestoreOutlined />} color="success" size="small" variant="outlined" onClick={() => showSnack("Restauration nécessite le backend", "info")}>
+                    <Button startIcon={<RestoreOutlined />} color="success" size="small" variant="outlined" onClick={() => handleRestore(del)}>
                       RESTAURER
                     </Button>
                   </TableCell>
                 </TableRow>
               ))}
+
+              {((tabIndex === 0 && activites.length === 0)
+                || (tabIndex === 1 && rations.length === 0)
+                || (tabIndex === 2 && corvees.length === 0)
+                || (tabIndex === 3 && corbeille.length === 0)) && (
+                <TableRow>
+                  <TableCell colSpan={4} align="center" sx={{ py: 5, color: "text.secondary" }}>
+                    Aucun enregistrement à afficher.
+                  </TableCell>
+                </TableRow>
+              )}
             </TableBody>
           </Table>
         </TableContainer>

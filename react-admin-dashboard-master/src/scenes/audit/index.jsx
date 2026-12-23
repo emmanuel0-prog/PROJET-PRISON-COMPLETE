@@ -38,6 +38,7 @@ const TraceurAudit = () => {
     // States
     const [data, setData] = useState([]);
     const [loading, setLoading] = useState(false);
+    const [chainValid, setChainValid] = useState(null);
     const [stats, setStats] = useState({ total: 0, suppressions: 0, modifications: 0 });
     
     // State pour le modal d'investigation
@@ -46,8 +47,12 @@ const TraceurAudit = () => {
     const loadLogs = async () => {
         setLoading(true);
         try {
-            const response = await api.get('/audit-logs/');
+            const [response, verification] = await Promise.all([
+                api.get('/audit-logs/'),
+                api.get('/audit-logs/verify-chain/'),
+            ]);
             setData(response.data);
+            setChainValid(verification.data.valid);
             
             // Calcul des stats
             const suppr = response.data.filter(d => d.type_action === 'SUPPRESSION').length;
@@ -158,9 +163,15 @@ const TraceurAudit = () => {
                 {[
                     { label: "MOUVEMENTS TOTAUX", val: stats.total, icon: <Security />, col: safeColors.blue },
                     { label: "ALERTS DE SUPPRESSION", val: stats.suppressions, icon: <DeleteForever />, col: safeColors.red },
-                    { label: "MODIFICATIONS DONNÉES", val: stats.modifications, icon: <Edit />, col: safeColors.orange }
+                    { label: "MODIFICATIONS DONNÉES", val: stats.modifications, icon: <Edit />, col: safeColors.orange },
+                    {
+                        label: "CHAÎNE SHA-256",
+                        val: chainValid === null ? "—" : chainValid ? "VALIDE" : "ALTÉRÉE",
+                        icon: <Policy />,
+                        col: chainValid === false ? safeColors.red : safeColors.green,
+                    }
                 ].map((s, i) => (
-                    <Grid item xs={12} md={4} key={i}>
+                    <Grid item xs={12} md={3} key={i}>
                         <Paper sx={{ 
                             p: 2.5, borderRadius: "10px", bgcolor: alpha(s.col, 0.05), borderBottom: `4px solid ${s.col}`,
                             display: "flex", alignItems: "center", gap: 2
@@ -212,6 +223,12 @@ const TraceurAudit = () => {
                                     <Typography variant="caption" color={safeColors.muted}>AGENT / OPÉRATEUR</Typography>
                                     <Typography variant="h6" fontWeight="bold">{selectedLog.agent_identifiant}</Typography>
                                 </Grid>
+                                <Typography variant="caption" display="block" sx={{ fontFamily: "monospace", overflowWrap: "anywhere" }}>
+                                    SHA-256 : {selectedLog.entry_hash || "Non disponible"}
+                                </Typography>
+                                <Typography variant="caption" display="block" sx={{ fontFamily: "monospace", overflowWrap: "anywhere", mb: 2 }}>
+                                    Hachage précédent : {selectedLog.previous_hash || "Entrée initiale"}
+                                </Typography>
                                 <Grid item xs={6}>
                                     <Typography variant="caption" color={safeColors.muted}>HORODATAGE EXACT</Typography>
                                     <Typography variant="h6" fontWeight="bold">{selectedLog.date_action_formattee}</Typography>

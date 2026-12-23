@@ -1,6 +1,5 @@
 import React, { useState, useRef, useCallback, useEffect } from "react";
 import Webcam from "react-webcam";
-import axios from "axios";
 import { useParams, useNavigate } from "react-router-dom";
 import {
   Box, Typography, useTheme, alpha, Button, Grid, Stack, Paper, 
@@ -95,8 +94,8 @@ const EnregistrementDetenu = () => {
       try {
         setLoading(true);
         const [resPrisons, resParquets] = await Promise.all([
-          api.get("http://127.0.0.1:8000/api/prisons/"),
-          api.get("http://127.0.0.1:8000/api/parquets/") // Si tu utilises toujours une table parquet
+          api.get("prisons/"),
+          api.get("parquets/") // Si tu utilises toujours une table parquet
         ]);
         setPrisons(resPrisons.data);
         setParquets(resParquets.data);
@@ -193,14 +192,14 @@ const EnregistrementDetenu = () => {
 
       let response;
       if (isEditMode) {
-        response = await api.put(`http://127.0.0.1:8000/api/detenus/${id}/`, payload);
+        response = await api.put(`detenus/${id}/`, payload);
       } else {
         if (!imgSrc) {
           alert("Erreur : La capture du portrait est obligatoire pour un nouvel enrôlement.");
           setLoading(false);
           return;
         }
-        response = await api.post("http://127.0.0.1:8000/api/detenus/", payload);
+        response = await api.post("detenus/", payload);
       }
 
       if (response.status === 200 || response.status === 201) {

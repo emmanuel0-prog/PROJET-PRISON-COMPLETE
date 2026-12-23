@@ -43,6 +43,7 @@ import CarteDetenu from "./scenes/detenus/carte";
 import Corbeille from "./scenes/corbeille";
 import GestionJudiciaire from "./scenes/detenus/juridique";
 import AlertesEcheances from "./scenes/detenus/alertes";
+import VigieProcedurale from "./scenes/detenus/vigie";
 import SelfService from "./scenes/visiteurs/selfservive";
 import IntelligenceDashboard from "./scenes/visiteurs/intelligence";
 import FicheIntelligenceDetenu from "./scenes/visiteurs/ficheintelligent";
@@ -74,6 +75,9 @@ import Permissions from "./scenes/users/permissions";
 import DecesManagement from "./scenes/managedeces";
 import TraceurAudit from "./scenes/audit";
 import AuthAuditDashboard from "./scenes/authaudit";
+import RapportIaMinistre from "./scenes/rapportia";
+import ResetPass from "./scenes/reset";
+import MenuManager from "./scenes/menu-manager";
 
 const AppRouter = () => {
   return (
@@ -82,6 +86,8 @@ const AppRouter = () => {
 
         {/* PUBLIC ROUTE */}
         <Route path="/login" element={<Login />} />
+        <Route path="/reset-password" element={<ResetPass />} />
+        <Route path="/reset-password/:uid/:token" element={<ResetPass />} />
 
         {/* PROTECTED ROUTES */}
         <Route
@@ -133,6 +139,7 @@ const AppRouter = () => {
           {/* Route avec ID : quand on vient du profil d'un détenu */}
           <Route path="detenus/juridique/:detenuId" element={<GestionJudiciaire />} />
           <Route path="detenus/alertes" element={<AlertesEcheances />} />
+          <Route path="detenus/vigie" element={<VigieProcedurale />} />
           <Route path="visiteurs/selfservice" element={<SelfService />} />
           <Route path="visiteurs/intelligence" element={<IntelligenceDashboard />} />
           <Route path="visiteurs/intelligence/:detenuId" element={<FicheIntelligenceDetenu />} />
@@ -160,10 +167,13 @@ const AppRouter = () => {
           <Route path="validation-deces" element={<GestionDeces />} />
           
           <Route path="deces" element={<DeclarationDeces/>} />
+          <Route path="carcerale/deces" element={<DeclarationDeces/>} />
           <Route path="dashboard-medecin" element={<DashboardMedecin />} />
           <Route path="manage-deces" element={<DecesManagement />} />
           <Route path="audit-logs" element={<TraceurAudit />} />
           <Route path="auth-audit" element={<AuthAuditDashboard />} />
+          <Route path="rapport-ia-ministre" element={<RapportIaMinistre />} />
+          <Route path="menu-manager" element={<MenuManager />} />
 
           
 

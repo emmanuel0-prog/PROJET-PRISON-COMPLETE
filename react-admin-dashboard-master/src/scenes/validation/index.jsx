@@ -4,7 +4,7 @@ import {
   Autocomplete, Chip, IconButton, Divider, useTheme, 
   Dialog, DialogTitle, DialogContent, DialogActions, Table, 
   TableBody, TableCell, TableContainer, TableHead, TableRow, 
-  CircularProgress, Avatar, alpha, Tooltip, Grid
+  CircularProgress, Avatar, alpha, Tooltip, Grid, Alert
 } from "@mui/material";
 import { 
   Check, Search, Warning, LocalHospital, Gavel, 
@@ -23,15 +23,28 @@ const RDC_BLUE = "#007FFF";
 const RDC_YELLOW = "#F7D618";
 const RDC_RED = "#CE1126";
 
-const GestionDeces = ({ userRole = 'DIRECTEUR' }) => {
+const getDetenuName = (record) => record?.detenu_nom_complet
+  || [record?.detenu_nom, record?.detenu_postnom, record?.detenu_prenom].filter(Boolean).join(" ")
+  || "Identité inconnue";
+
+const GestionDeces = ({ userRole }) => {
   const theme = useTheme();
   const isDark = theme.palette.mode === "dark";
+  const [activeRole] = useState(() => {
+    if (userRole) return userRole;
+    try {
+      return JSON.parse(localStorage.getItem("user") || "{}").role || "";
+    } catch {
+      return "";
+    }
+  });
   
   const [decesList, setDecesList] = useState([]);
   const [detenus, setDetenus] = useState([]);
   const [loading, setLoading] = useState(false);
   const [openDeclare, setOpenDeclare] = useState(false);
   const [viewDetails, setViewDetails] = useState(null);
+  const [loadError, setLoadError] = useState("");
   
   // Formulaire
   const [selectedDetenu, setSelectedDetenu] = useState(null);
@@ -40,15 +53,18 @@ const GestionDeces = ({ userRole = 'DIRECTEUR' }) => {
 
   const fetchData = async () => {
     setLoading(true);
+    setLoadError("");
     try {
       const [resDeces, resDetenus] = await Promise.all([
         api.get("/deces/"),
         api.get("/detenus/")
       ]);
-      setDecesList(resDeces.data);
-      setDetenus(resDetenus.data);
-    } catch (err) {
-      console.error("Erreur de chargement : ", err);
+      const asList = (data) => Array.isArray(data) ? data : Array.isArray(data?.results) ? data.results : [];
+      setDecesList(asList(resDeces.data));
+      setDetenus(asList(resDetenus.data));
+    } catch (error) {
+      console.error("Erreur de chargement : ", error);
+      setLoadError("Impossible de charger les registres de décès et les détenus.");
     } finally {
       setLoading(false);
     }
@@ -122,7 +138,7 @@ const GestionDeces = ({ userRole = 'DIRECTEUR' }) => {
         </Stack>
 
         <Stack direction="row" spacing={2}>
-           {userRole === 'MEDECIN' && (
+           {activeRole === 'MEDECIN' && (
               <Button 
                 variant="contained" 
                 onClick={() => setOpenDeclare(true)} 
@@ -136,6 +152,7 @@ const GestionDeces = ({ userRole = 'DIRECTEUR' }) => {
         </Stack>
       </Paper>
 
+      {loadError && <Alert severity="error" sx={{ mb: 2 }}>{loadError}</Alert>}
       {/* TABLEAU DE BORD CENTRAL */}
       <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}>
         <TableContainer component={Paper} sx={{ 
@@ -162,12 +179,12 @@ const GestionDeces = ({ userRole = 'DIRECTEUR' }) => {
                   <TableCell>
                     <Stack direction="row" spacing={2} alignItems="center">
                       <Avatar sx={{ bgcolor: alpha(RDC_BLUE, 0.1), color: RDC_BLUE, fontWeight: 800 }}>
-                        {row.detenu_name ? row.detenu_name[0] : "?"}
+                        {getDetenuName(row)[0]}
                       </Avatar>
                       <Box>
-                        <Typography fontWeight={800}>{row.detenu_name}</Typography>
+                        <Typography fontWeight={800}>{getDetenuName(row)}</Typography>
                         <Typography variant="caption" sx={{ fontFamily: "monospace", bgcolor: alpha(RDC_YELLOW, 0.2), px: 0.5, borderRadius: "4px" }}>
-                            {row.detenu_matricule}
+                            {row.detenu_matricule || row.matricule || "Matricule indisponible"}
                         </Typography>
                       </Box>
                     </Stack>
@@ -199,7 +216,7 @@ const GestionDeces = ({ userRole = 'DIRECTEUR' }) => {
                                 <Visibility />
                             </IconButton>
                         </Tooltip>
-                        {userRole === 'DIRECTEUR' && row.statut === 'EN_ATTENTE' && (
+                        {activeRole === 'DIRECTEUR' && row.statut === 'EN_ATTENTE' && (
                             <IconButton onClick={() => handleAction(row.id, 'valider')} size="small" sx={{ color: "#4caf50" }}>
                                 <VerifiedUser />
                             </IconButton>
@@ -218,7 +235,7 @@ const GestionDeces = ({ userRole = 'DIRECTEUR' }) => {
         <DialogTitle sx={{ bgcolor: RDC_BLUE, color: "#fff", display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <Stack direction="row" spacing={2} alignItems="center">
                 <History />
-                <Typography variant="h6" fontWeight={800}>DÉCÈS - {viewDetails?.detenu_matricule} - {viewDetails?.detenu_name}</Typography>
+                <Typography variant="h6" fontWeight={800}>DÉCÈS - {viewDetails?.detenu_matricule || viewDetails?.matricule} - {getDetenuName(viewDetails)}</Typography>
             </Stack>
             <Chip label={viewDetails?.statut} sx={{ bgcolor: "#fff", fontWeight: 900 }} />
         </DialogTitle>
@@ -230,7 +247,7 @@ const GestionDeces = ({ userRole = 'DIRECTEUR' }) => {
                         <Stack spacing={2}>
                             <Box>
                                 <Typography variant="caption" color="text.secondary">Détenu Concerné</Typography>
-                                <Typography fontWeight={700}>{viewDetails?.detenu_name}</Typography>
+                                <Typography fontWeight={700}>{getDetenuName(viewDetails)}</Typography>
                             </Box>
                             <Box>
                                 <Typography variant="caption" color="text.secondary">Date et Heure du constat</Typography>
@@ -279,7 +296,7 @@ const GestionDeces = ({ userRole = 'DIRECTEUR' }) => {
         </DialogContent>
         <DialogActions sx={{ p: 3 }}>
             <Button onClick={() => setViewDetails(null)} variant="outlined">Fermer</Button>
-            {userRole === 'DIRECTEUR' && viewDetails?.statut === 'EN_ATTENTE' && (
+            {activeRole === 'DIRECTEUR' && viewDetails?.statut === 'EN_ATTENTE' && (
                 <Button variant="contained" color="success" onClick={() => handleAction(viewDetails.id, 'valider')} startIcon={<Check />}>
                     Valider Officiellement
                 </Button>

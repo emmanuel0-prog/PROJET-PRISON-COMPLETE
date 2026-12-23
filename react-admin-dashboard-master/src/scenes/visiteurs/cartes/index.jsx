@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import axios from "axios";
+import api from "../../../api";
 import {
   Box, Typography, useTheme, alpha, Button, Grid, Paper,
   TextField, MenuItem, Stack, Snackbar, Alert, Autocomplete,
@@ -66,7 +66,7 @@ const LiberationDetenu = () => {
 
   const fetchInitialData = async () => {
     try {
-      const res = await axios.get("http://127.0.0.1:8000/api/detenus/");
+      const res = await api.get("detenus/");
       const actifs = res.data.filter(d => d.statut_juridique !== 'LIBERE' && d.etat !== 'ABSENT');
       setListeDetenus(actifs);
 
@@ -78,7 +78,7 @@ const LiberationDetenu = () => {
       });
 
       if (detenuId && detenuId !== "undefined") {
-        const detail = await axios.get(`http://127.0.0.1:8000/api/detenus/${detenuId}/`);
+        const detail = await api.get(`detenus/${detenuId}/`);
         setDetenuData(detail.data);
       }
     } catch (err) {

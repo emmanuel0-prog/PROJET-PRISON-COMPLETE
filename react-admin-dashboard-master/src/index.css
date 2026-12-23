@@ -1,5 +1,5 @@
 /* Font Family Import */
-@import url("https://fonts.googleapis.com/css2?family=Source+Code+Pro:ital,wght@0,200..900;1,200..900&family=Source+Sans+3:ital,wght@0,200..900;1,200..900&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Source+Sans+3:wght@400;500;600;700&display=swap");
 
 /* Global Style */
 html,
@@ -7,24 +7,123 @@ body,
 #root {
   height: 100%;
   width: 100%;
-  font-family: "Source Sans 3", sans-serif;
+  font-family: "Inter", "Source Sans 3", sans-serif;
+  background: var(--gouv-page, #f8fafc);
 }
 
 ::-webkit-scrollbar {
-  width: 10px;
+  width: 8px;
+  height: 8px;
 }
 
 /* Track */
 ::-webkit-scrollbar-track {
-  background: #e0e0e0;
+  background: transparent;
 }
 
 /* Handle */
 ::-webkit-scrollbar-thumb {
-  background: #888;
+  background: #b8c5d4;
+  border-radius: 8px;
 }
 
 /* Handle on hover */
 ::-webkit-scrollbar-track:hover {
-  background: #555;
+  background: #7d91a8;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+.MuiDataGrid-root {
+  border: 1px solid var(--gouv-border, #e6ecf3) !important;
+  border-radius: 12px !important;
+  overflow: hidden;
+  background: var(--gouv-surface, #fff) !important;
+  color: var(--gouv-text, #26374a);
+}
+
+.MuiDataGrid-columnHeaders {
+  background: var(--gouv-table-header, #f4f7fb) !important;
+  color: var(--gouv-text, #26374a) !important;
+  border-bottom: 1px solid var(--gouv-border, #dde6f0) !important;
+  min-height: 48px !important;
+}
+
+.MuiDataGrid-columnHeaderTitle {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .045em;
+  text-transform: uppercase;
+}
+
+.MuiDataGrid-cell {
+  border-bottom: 1px solid var(--gouv-border, #edf2f7) !important;
+  align-items: center;
+  color: var(--gouv-text, #26374a);
+}
+
+.MuiDataGrid-row:hover {
+  background: var(--gouv-row-hover, #f7faff) !important;
+}
+
+.MuiDataGrid-footerContainer {
+  border-top: 1px solid var(--gouv-border, #e6ecf3) !important;
+  background: var(--gouv-surface-muted, #fbfcfe) !important;
+  color: var(--gouv-text, #26374a);
+}
+
+.MuiTableHead-root .MuiTableCell-head {
+  background: var(--gouv-table-header, #f4f7fb) !important;
+  color: var(--gouv-text, #26374a) !important;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+
+.MuiTableRow-root {
+  transition: background-color 160ms ease;
+}
+
+.MuiTableRow-hover:hover {
+  background: var(--gouv-row-hover, #f7faff) !important;
+}
+
+.MuiTableContainer-root {
+  background-color: var(--gouv-surface, #fff) !important;
+  color: var(--gouv-text, #26374a);
+}
+
+.MuiTableCell-root {
+  border-color: var(--gouv-border, #e6ecf3);
+  color: var(--gouv-text, #26374a);
+}
+
+.MuiTableBody-root .MuiTableCell-root {
+  background-color: transparent;
+}
+
+button,
+a,
+input,
+.MuiOutlinedInput-root {
+  transition: border-color 160ms ease, box-shadow 160ms ease, background 160ms ease, transform 160ms ease;
+}
+
+@media (max-width: 900px) {
+  .MuiDataGrid-root {
+    min-width: 720px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
 }

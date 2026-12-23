@@ -41,7 +41,7 @@ class IAAvanceService:
         df['telephone'] = df['telephone'].fillna("INCONNU")
         df['piece_identite_numero'] = df['piece_identite_numero'].fillna("INCONNU")
 
-        # 🔥 SCORE AVANCÉ
+        #  SCORE AVANCÉ
         def compute_score(row):
             score = 0
 

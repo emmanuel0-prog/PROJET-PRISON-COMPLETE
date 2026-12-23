@@ -52,15 +52,15 @@ export const tokens = (mode) => ({
           900: "#2c100f",
         },
         blueAccent: {
-          100: "#e1e2fe",
-          200: "#c3c6fd",
-          300: "#a4a9fc",
-          400: "#868dfb",
-          500: "#6870fa",
-          600: "#535ac8",
-          700: "#3e4396",
-          800: "#2a2d64",
-          900: "#151632",
+          100: "#DCE9F5",
+          200: "#B9D2EB",
+          300: "#8DB5DC",
+          400: "#5B91C4",
+          500: "#0055A4",
+          600: "#004887",
+          700: "#003366",
+          800: "#00264D",
+          900: "#001A33",
         },
       }
     : {
@@ -109,15 +109,15 @@ export const tokens = (mode) => ({
           900: "#f8dcdb",
         },
         blueAccent: {
-          100: "#e1e2fe",
-          200: "#c3c6fd",
-          300: "#a4a9fc",
-          400: "#868dfb",
-          500: "#6870fa",
-          600: "#535ac8",
-          700: "#3e4396",
-          800: "#2a2d64",
-          900: "#151632",
+          100: "#DCE9F5",
+          200: "#B9D2EB",
+          300: "#8DB5DC",
+          400: "#5B91C4",
+          500: "#0055A4",
+          600: "#004887",
+          700: "#003366",
+          800: "#00264D",
+          900: "#001A33",
         },
       }),
 });
@@ -131,41 +131,38 @@ export const themeSettings = (mode) => {
       mode: mode,
       ...(mode === "dark"
         ? {
-            primary: {
-              main: colors.primary[500],
-            },
-            secondary: {
-              main: colors.greenAccent[500],
-            },
+            primary: { main: "#0055A4" },
+            secondary: { main: "#F7D117" },
+            error: { main: "#CE1021" },
             neutral: {
               dark: colors.gray[700],
               main: colors.gray[500],
               light: colors.gray[100],
             },
             background: {
-              default: colors.primary[500],
+              default: "#101A28",
+              paper: "#182536",
             },
           }
         : {
-            primary: {
-              main: colors.primary[100],
-            },
-            secondary: {
-              main: colors.greenAccent[500],
-            },
+            primary: { main: "#003366" },
+            secondary: { main: "#D4AF37" },
+            error: { main: "#CE1021" },
             neutral: {
               dark: colors.gray[700],
               main: colors.gray[500],
               light: colors.gray[100],
             },
             background: {
-              default: colors.primary[500],
+              default: "#F8FAFC",
+              paper: "#FFFFFF",
             },
           }),
     },
     typography: {
-      fontFamily: ["Source Sans Pro", "sans-serif"].join(","),
-      fontSize: 12,
+      fontFamily: ["Source Sans 3", "Inter", "sans-serif"].join(","),
+      fontSize: 13,
+      button: { fontWeight: 700, textTransform: "none", letterSpacing: ".01em" },
       h1: {
         fontFamily: ["Source Sans Pro", "sans-serif"].join(","),
         fontSize: 40,
@@ -191,6 +188,86 @@ export const themeSettings = (mode) => {
         fontSize: 14,
       },
     },
+    shape: { borderRadius: 12 },
+    components: {
+      MuiCssBaseline: {
+        styleOverrides: {
+          body: {
+            margin: 0,
+            backgroundColor: mode === "light" ? "#F8FAFC" : "#101A28",
+            color: mode === "light" ? "#1E293B" : "#E6EDF5",
+            "--gouv-page": mode === "light" ? "#F8FAFC" : "#101A28",
+            "--gouv-surface": mode === "light" ? "#FFFFFF" : "#182536",
+            "--gouv-surface-muted": mode === "light" ? "#FBFCFE" : "#1D2C40",
+            "--gouv-text": mode === "light" ? "#26374A" : "#E6EDF5",
+            "--gouv-border": mode === "light" ? "#E6ECF3" : "#2A3A50",
+            "--gouv-table-header": mode === "light" ? "#F4F7FB" : "#22344A",
+            "--gouv-row-hover": mode === "light" ? "#F7FAFF" : "#203249",
+          },
+          "::selection": {
+            background: "#0055A4",
+            color: "#FFFFFF",
+          },
+        },
+      },
+      MuiPaper: {
+        styleOverrides: {
+          root: {
+            backgroundImage: "none",
+            borderColor: mode === "light" ? "#E6ECF3" : "#2A3A50",
+          },
+        },
+      },
+      MuiButton: {
+        defaultProps: { disableElevation: true },
+        styleOverrides: {
+          root: {
+            minHeight: 40,
+            borderRadius: 9,
+            paddingInline: 16,
+            fontWeight: 800,
+          },
+          containedPrimary: {
+            backgroundImage: "linear-gradient(135deg, #003366 0%, #0055A4 100%)",
+            boxShadow: "0 8px 18px rgba(0,51,102,.14)",
+          },
+        },
+      },
+      MuiTextField: {
+        defaultProps: { size: "small" },
+      },
+      MuiOutlinedInput: {
+        styleOverrides: {
+          root: {
+            borderRadius: 9,
+            backgroundColor: mode === "light" ? "#FFFFFF" : "#182536",
+          },
+        },
+      },
+      MuiCard: {
+        styleOverrides: {
+          root: {
+            border: `1px solid ${mode === "light" ? "#E6ECF3" : "#2A3A50"}`,
+            borderRadius: 12,
+          },
+        },
+      },
+      MuiChip: {
+        styleOverrides: {
+          root: { borderRadius: 7, fontWeight: 800 },
+        },
+      },
+      MuiTooltip: {
+        styleOverrides: {
+          tooltip: { borderRadius: 8, fontSize: 12, padding: "8px 10px" },
+        },
+      },
+      MuiDialog: {
+        styleOverrides: {
+          paper: { borderRadius: 16 },
+        },
+      },
+    },
   };
 };
 
@@ -200,7 +277,7 @@ export const ColorModeContext = createContext({
 });
 
 export const useMode = () => {
-  const [mode, setMode] = useState("dark");
+  const [mode, setMode] = useState("light");
 
   const colorMode = useMemo(() => ({
     toggleColorMode: () =>

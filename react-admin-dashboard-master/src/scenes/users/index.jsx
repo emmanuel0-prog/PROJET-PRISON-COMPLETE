@@ -23,6 +23,7 @@ import {
   Switch,
   Divider,
   Grid,
+  Alert,
 } from "@mui/material";
 import { DataGrid, frFR } from "@mui/x-data-grid";
 import {
@@ -58,7 +59,10 @@ const initialFormState = {
   is_active: true,
   is_verified: false,
   two_factor_enabled: false,
+  etablissement_id: "",
 };
+
+const NATIONAL_ROLES = ["ADMIN", "MINISTRE", "INSPECTEUR"];
 
 const Users = () => {
   const theme = useTheme();
@@ -66,6 +70,7 @@ const Users = () => {
 
   const [rows, setRows] = useState([]);
   const [roles, setRoles] = useState([]);
+  const [establishments, setEstablishments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [paginationModel, setPaginationModel] = useState({ page: 0, pageSize: 10 });
 
@@ -74,6 +79,8 @@ const Users = () => {
   const [isEditMode, setIsEditMode] = useState(false);
   const [currentUserId, setCurrentUserId] = useState(null);
   const [formData, setFormData] = useState(initialFormState);
+  const [modalError, setModalError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
   // ================= LOAD DATA =================
   const loadUsers = async () => {
@@ -94,9 +101,21 @@ const Users = () => {
     }
   };
 
+  const loadEstablishments = async () => {
+    try {
+      const { data } = await api.get("users/establishments/");
+      setEstablishments(data);
+    } catch (error) {
+      setModalError(
+        error.response?.data?.error ||
+        "Impossible de charger la liste des établissements."
+      );
+    }
+  };
+
   const fetchAllData = async () => {
     setLoading(true);
-    await Promise.all([loadUsers(), loadRoles()]);
+    await Promise.all([loadUsers(), loadRoles(), loadEstablishments()]);
     setLoading(false);
   };
 
@@ -109,6 +128,7 @@ const Users = () => {
     setFormData({ ...initialFormState, role: roles[0] || "AGENT" });
     setIsEditMode(false);
     setCurrentUserId(null);
+    setModalError("");
     setIsModalOpen(true);
   };
 
@@ -116,37 +136,43 @@ const Users = () => {
     setFormData({
       username: userRow.username || "",
       email: userRow.email || "",
-      password: "", // On laisse vide par défaut, à remplir seulement si on veut changer
+      password: "", // Laissé vide par sécurité, modifiable si besoin
       telephone: userRow.telephone || "",
       role: userRow.role || "AGENT",
       is_active: userRow.is_active ?? true,
       is_verified: userRow.is_verified ?? false,
       two_factor_enabled: userRow.two_factor_enabled ?? false,
+      etablissement_id: userRow.etablissement_id || "",
     });
     setCurrentUserId(userRow.id);
     setIsEditMode(true);
+    setModalError("");
     setIsModalOpen(true);
   };
 
   // ================= ACTIONS =================
   const handleSubmit = async () => {
+    setModalError("");
     try {
       if (!formData.username) {
-        alert("Le nom d'utilisateur est requis.");
+        setModalError("Le nom d'utilisateur est requis.");
         return;
       }
 
-      // Nettoyer les données avant envoi (ne pas envoyer le mdp s'il est vide en édition)
       const dataToSend = { ...formData };
       if (isEditMode && !dataToSend.password) {
-        delete dataToSend.password;
+        delete dataToSend.password; // Ne pas envoyer un mot de passe vide en modification
       }
+      if (!dataToSend.etablissement_id) dataToSend.etablissement_id = null;
+
+      setSubmitting(true);
 
       if (isEditMode) {
         await api.patch(`/users/${currentUserId}/`, dataToSend);
       } else {
         if (!dataToSend.password) {
-          alert("Le mot de passe est requis pour un nouvel utilisateur.");
+          setModalError("Le mot de passe temporaire est requis pour un nouvel utilisateur.");
+          setSubmitting(false);
           return;
         }
         await api.post(`/users/create/`, dataToSend);
@@ -156,7 +182,9 @@ const Users = () => {
       loadUsers();
     } catch (e) {
       console.error("Erreur sauvegarde utilisateur", e);
-      alert("Erreur lors de la sauvegarde. Vérifiez la console.");
+      setModalError(e.response?.data?.error || e.response?.data?.detail || "Une erreur est survenue lors de l'enregistrement.");
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -239,6 +267,20 @@ const Users = () => {
             </MenuItem>
           ))}
         </Select>
+      ),
+    },
+    {
+      field: "etablissement_nom",
+      headerName: "Établissement",
+      flex: 1.1,
+      minWidth: 180,
+      renderCell: ({ row }) => (
+        <Typography
+          variant="body2"
+          color={row.etablissement_nom ? "text.primary" : "text.secondary"}
+        >
+          {row.etablissement_nom || "Portée nationale"}
+        </Typography>
       ),
     },
     {
@@ -374,7 +416,7 @@ const Users = () => {
         />
       </Paper>
 
-      {/* Modale High-Tech Façon Django Admin */}
+      {/* Modale High-Tech de Création / Modification */}
       <Dialog
         open={isModalOpen}
         onClose={() => setIsModalOpen(false)}
@@ -382,7 +424,7 @@ const Users = () => {
         maxWidth="md"
         PaperProps={{
           sx: {
-            background: alpha(theme.palette.background.paper, 0.9),
+            background: alpha(theme.palette.background.paper, 0.95),
             backdropFilter: "blur(20px)",
             borderRadius: "16px",
             border: `1px solid ${alpha(theme.palette.primary.main, 0.2)}`,
@@ -400,8 +442,13 @@ const Users = () => {
         </DialogTitle>
 
         <DialogContent sx={{ mt: 2 }}>
+          {modalError && (
+            <Alert severity="error" sx={{ mb: 3 }}>
+              {modalError}
+            </Alert>
+          )}
+
           <Grid container spacing={4}>
-            
             {/* Section 1 : Informations Générales */}
             <Grid item xs={12} md={6}>
               <Stack direction="row" spacing={1} alignItems="center" mb={2}>
@@ -432,7 +479,7 @@ const Users = () => {
                   onChange={(e) => setFormData({ ...formData, telephone: e.target.value })}
                 />
                 <TextField
-                  label={isEditMode ? "Nouveau Mot de Passe (laisser vide pour conserver)" : "Mot de passe *"}
+                  label={isEditMode ? "Nouveau Mot de Passe (laisser vide pour conserver)" : "Mot de passe temporaire *"}
                   type="password"
                   variant="outlined"
                   fullWidth
@@ -442,7 +489,7 @@ const Users = () => {
               </Stack>
             </Grid>
 
-            {/* Section 2 : Permissions & Sécurité (Style Django Admin) */}
+            {/* Section 2 : Permissions & Sécurité */}
             <Grid item xs={12} md={6}>
               <Stack direction="row" spacing={1} alignItems="center" mb={2}>
                 <SecurityOutlined color="secondary" />
@@ -463,6 +510,30 @@ const Users = () => {
                   ))}
                 </Select>
               </Box>
+
+              <TextField
+                select
+                label="Établissement d’affectation"
+                value={formData.etablissement_id || ""}
+                onChange={(e) => setFormData({ ...formData, etablissement_id: e.target.value })}
+                fullWidth
+                required={!NATIONAL_ROLES.includes(formData.role)}
+                helperText={
+                  NATIONAL_ROLES.includes(formData.role)
+                    ? "Profil national : l’accès aux données nominatives dépend des habilitations."
+                    : "Obligatoire pour limiter ce compte à son établissement."
+                }
+                sx={{ mb: 3 }}
+              >
+                {NATIONAL_ROLES.includes(formData.role) && (
+                  <MenuItem value="">Aucune affectation locale</MenuItem>
+                )}
+                {establishments.map((establishment) => (
+                  <MenuItem key={establishment.id} value={establishment.id}>
+                    {establishment.nom} ({establishment.code})
+                  </MenuItem>
+                ))}
+              </TextField>
 
               <Box p={2} sx={{ background: alpha(theme.palette.background.default, 0.5), borderRadius: "8px" }}>
                 <Stack spacing={1}>
@@ -501,7 +572,6 @@ const Users = () => {
                 </Stack>
               </Box>
             </Grid>
-
           </Grid>
         </DialogContent>
 
@@ -515,6 +585,7 @@ const Users = () => {
           <Button
             variant="contained"
             onClick={handleSubmit}
+            disabled={submitting}
             sx={{
               background: `linear-gradient(45deg, ${theme.palette.secondary.main}, ${theme.palette.primary.main})`,
               fontWeight: "bold",
@@ -523,7 +594,7 @@ const Users = () => {
               boxShadow: `0 4px 10px ${alpha(theme.palette.secondary.main, 0.4)}`
             }}
           >
-            {isEditMode ? "METTRE À JOUR" : "VALIDER L'AGENT"}
+            {submitting ? "TRAITEMENT..." : isEditMode ? "METTRE À JOUR" : "VALIDER L'AGENT"}
           </Button>
         </DialogActions>
       </Dialog>

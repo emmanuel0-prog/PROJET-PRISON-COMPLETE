@@ -27,6 +27,7 @@ def seed():
     # 2. Assignation des Permissions aux Rôles
     role_mapping = {
         'ADMIN': ['manage_users', 'view_security', 'edit_medical', 'manage_stock'],
+        'INTENDANT': ['manage_stock'],
         'MEDECIN': ['edit_medical'],
         'SECURITE': ['view_security'],
         'AGENT': [],
@@ -37,15 +38,18 @@ def seed():
             RolePermission.objects.get_or_create(role=role, permission=created_perms[code])
         print(f"🔐 Rôle {role} configuré avec {len(codes)} permissions.")
 
-    # 3. Création d'un Super-Utilisateur Admin
-    if not User.objects.filter(username="admin_system").exists():
+    # Create the optional seed administrator only when an operator supplies a secret.
+    admin_password = os.environ.get("SEED_ADMIN_PASSWORD")
+    if admin_password and not User.objects.filter(username="admin_system").exists():
         User.objects.create_superuser(
             username="admin_system",
             email="admin@prison.gov",
-            password="Password123!",
+            password=admin_password,
             role="ADMIN"
         )
-        print("👤 Super-utilisateur créé : admin_system / Password123!")
+        print("👤 Super-utilisateur initialisé depuis SEED_ADMIN_PASSWORD.")
+    elif not admin_password:
+        print("ℹ️ Administrateur initial ignoré : SEED_ADMIN_PASSWORD n'est pas défini.")
 
 if __name__ == "__main__":
     seed()

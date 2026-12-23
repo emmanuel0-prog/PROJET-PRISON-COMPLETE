@@ -1,9 +1,11 @@
 from rest_framework import serializers
 from drf_extra_fields.fields import Base64ImageField 
-from .models import Detenu, Prison, DossierJudiciaire,HistoriqueMouvement,TraceurAudit,  Parquet, DocumentEcrouHistory, Tribunal,BiometrieDetenu, Visiteur, Cellule, AffectationCellule, MouvementExterieur, Consultation, StockMedicament, ArticleCantine, TransactionCantine
+from django.core.exceptions import ValidationError as DjangoValidationError
+from .models import Detenu, Prison, DossierJudiciaire,HistoriqueMouvement,TraceurAudit,  Parquet, DocumentEcrouHistory, Tribunal,BiometrieDetenu, Visiteur, Cellule, AffectationCellule, MouvementExterieur, Consultation, StockMedicament, ArticleCantine, TransactionCantine, AffectationUtilisateur
 import datetime
 
 from .models import Deces
+from .models import ProlongationDetention, TacheVigie
 
 
 
@@ -41,7 +43,9 @@ class ConsultationHistoriqueSerializer(serializers.ModelSerializer):
 class ConsultationSerializer(serializers.ModelSerializer):
     # Infos du détenu
     nom = serializers.ReadOnlyField(source='detenu.nom')
+    postnom = serializers.ReadOnlyField(source='detenu.postnom')
     prenom = serializers.ReadOnlyField(source='detenu.prenom')
+    nom_complet = serializers.SerializerMethodField()
     matricule = serializers.ReadOnlyField(source='detenu.matricule') # Très utile pour les PDF officiels
     cellule = serializers.ReadOnlyField(source='detenu.cellule_actuelle')
     pavillon = serializers.ReadOnlyField(source='detenu.pavillon_actuel') # Recommandé pour le tri
@@ -54,7 +58,7 @@ class ConsultationSerializer(serializers.ModelSerializer):
     class Meta:
         model = Consultation
         fields = [
-            'id', 'detenu', 'nom', 'prenom', 'matricule', 'cellule', 'pavillon',
+            'id', 'detenu', 'nom', 'postnom', 'prenom', 'nom_complet', 'matricule', 'cellule', 'pavillon',
             'motif', 'priorite', 'statut', 'heure', 'date_creation', 
             'observations', 'prescription'  # <--- N'oublie pas la prescription ici !
         ]
@@ -81,27 +85,44 @@ class DetenuPresenceSerializer(serializers.ModelSerializer):
         fields = ['id', 'matricule', 'nom_complet', 'nom', 'cellule', 'etat']
 
     def get_nom_complet(self, obj):
-        return f"{obj.nom} {obj.prenom}"
+        return f"{obj.nom} {obj.postnom} {obj.prenom}".strip()
     
 
 class PrisonSerializer(serializers.ModelSerializer):
+    ville_nom = serializers.CharField(source='ville.nom', read_only=True)
+    province_nom = serializers.CharField(source='ville.province.nom', read_only=True)
+
     class Meta:
         model = Prison
         fields = '__all__'
 
 
 # --- 1. DOSSIER JUDICIAIRE ---
+from rest_framework import serializers
+# Importer le modèle DossierJudiciaire depuis votre application
+# from .models import DossierJudiciaire
+
 class DossierJudiciaireSerializer(serializers.ModelSerializer):
     parquet_nom = serializers.ReadOnlyField(source='parquet_origine.nom')
+    detenu_nom_complet = serializers.SerializerMethodField()
 
     class Meta:
         model = DossierJudiciaire
         fields = [
-            'id', 'detenu', 'numero_rmp', 'numero_rp', 'parquet_origine', 
-            'parquet_nom', 'tribunal_saisi', 'magistrat_instructeur', 
-            'chef_inculpation', 'peine_prononcee', 'date_faits', 
-            'date_jugement', 'date_expiration_peine'
+            'id', 'detenu', 'detenu_nom_complet', 'numero_rmp', 'numero_rp',
+            'parquet_origine', 'parquet_nom', 'tribunal_saisi', 'magistrat_instructeur',
+            'chef_inculpation', 'peine_prononcee', 'date_faits', 'date_jugement',
+            'date_debut_detention', 'peine_ans', 'peine_mois', 'peine_jours',
+            'date_expiration_peine', 'alerte_sortie_declenchee'
         ]
+        # La date d'expiration est gérée exclusivement par le backend (via l'algorithme)
+        read_only_fields = ['date_expiration_peine', 'alerte_sortie_declenchee']
+
+    def get_detenu_nom_complet(self, obj):
+        # Helper pratique pour afficher rapidement le nom du détenu sur le dashboard React
+        if obj.detenu:
+            return f"{obj.detenu.nom} {getattr(obj.detenu, 'prenom', '')}".strip()
+        return None
 class DocumentEcrouHistorySerializer(serializers.ModelSerializer):
     class Meta:
         model = DocumentEcrouHistory
@@ -133,8 +154,17 @@ class DocumentEcrouSerializer(serializers.ModelSerializer):
             'id', 'detenu', 'detenu_nom_complet', 'detenu_matricule',
             'type_document', 'type_label', 'numero_document', 
             'parquet_emetteur', 'parquet_nom', 'date_emission', 
-            'date_expiration', 'fichier_scanne', 'est_expire', 'temps_restant_info'
+            'date_expiration', 'fichier_scanne', 'est_expire', 'temps_restant_info',
+            'verification_statut', 'enregistre_par', 'verifie_par',
+            'date_verification', 'note_verification',
         ]
+        read_only_fields = [
+            'verification_statut', 'enregistre_par', 'verifie_par',
+            'date_verification', 'note_verification',
+        ]
+
+    def get_nom_complet(self, obj):
+        return f"{obj.detenu.nom} {obj.detenu.postnom} {obj.detenu.prenom}".strip()
 
     def get_detenu_nom_complet(self, obj):
         if obj.detenu:
@@ -351,7 +381,8 @@ from .models import AffectationCellule, AffectationCelluleHistory
 
 
 class AffectationCelluleSerializer(serializers.ModelSerializer):
-    detenu_nom = serializers.ReadOnlyField(source='detenu.nom')
+    detenu_nom = serializers.SerializerMethodField()
+    detenu_matricule = serializers.ReadOnlyField(source='detenu.matricule')
     cellule_numero = serializers.ReadOnlyField(source='cellule.numero')
     pavillon_nom = serializers.ReadOnlyField(source='cellule.pavillon.nom')
 
@@ -368,10 +399,13 @@ class AffectationCelluleSerializer(serializers.ModelSerializer):
     class Meta:
         model = AffectationCellule
         fields = [
-            'id', 'detenu', 'detenu_nom', 'cellule', 'cellule_numero', 
+            'id', 'detenu', 'detenu_nom', 'detenu_matricule', 'cellule', 'cellule_numero',
             'pavillon_nom', 'date_entree', 'date_sortie', 
             'motif_affectation', 'is_deleted'
         ]
+
+    def get_detenu_nom(self, obj):
+        return f"{obj.detenu.nom} {obj.detenu.postnom} {obj.detenu.prenom}".strip()
 
     def validate(self, data):
         """Votre logique de validation par le modèle (Clean)"""
@@ -532,6 +566,8 @@ from django.utils import timezone
 class VisiteurSerializer(serializers.ModelSerializer):
     # Détails complets du détenu pour l'affichage de l'agent
     detenu_details = DetenuSerializer(source='detenu_visite', read_only=True)
+    detenu_visite_nom = serializers.SerializerMethodField()
+    detenu_visite_matricule = serializers.CharField(source='detenu_visite.matricule', read_only=True)
     
     # Champs calculés (Ton intelligence embarquée)
     indicateur_danger = serializers.SerializerMethodField()
@@ -542,6 +578,25 @@ class VisiteurSerializer(serializers.ModelSerializer):
     class Meta:
         model = Visiteur
         fields = '__all__'
+        read_only_fields = ['detenu_visite_nom', 'detenu_visite_matricule', 'detenu_details']
+
+    def get_detenu_visite_nom(self, obj):
+        detenu = obj.detenu_visite
+        if not detenu:
+            return ""
+        return " ".join(
+            part for part in (detenu.nom, detenu.postnom, detenu.prenom) if part
+        ).strip()
+
+    def validate_detenu_visite(self, detenu):
+        if detenu and (
+            detenu.est_supprime
+            or detenu.statut_juridique in {'LIBERE', 'MORT'}
+        ):
+            raise serializers.ValidationError(
+                "La visite ne peut pas être enregistrée pour un dossier supprimé, libéré ou clôturé par décès."
+            )
+        return detenu
 
     def get_indicateur_danger(self, obj):
         """Ton calcul de score de risque visuel"""
@@ -721,6 +776,29 @@ class RationAlimentaireSerializer(serializers.ModelSerializer):
         model = RationAlimentaire
         fields = '__all__'
 
+    def validate(self, attrs):
+        total_attendu = attrs.get(
+            'total_attendu',
+            getattr(self.instance, 'total_attendu', None),
+        )
+        total_servi = attrs.get(
+            'total_servi',
+            getattr(self.instance, 'total_servi', 0),
+        )
+        if total_attendu is None or total_attendu < 0:
+            raise serializers.ValidationError({
+                'total_attendu': "L'effectif attendu doit être positif ou nul."
+            })
+        if total_servi < 0:
+            raise serializers.ValidationError({
+                'total_servi': "L'effectif servi doit être positif ou nul."
+            })
+        if total_servi > total_attendu:
+            raise serializers.ValidationError({
+                'total_servi': "L'effectif servi ne peut pas dépasser l'effectif attendu."
+            })
+        return attrs
+
     def get_manquant(self, obj):
         return obj.total_attendu - obj.total_servi
 
@@ -742,6 +820,8 @@ class DecesSerializer(serializers.ModelSerializer):
     detenu_nom = serializers.ReadOnlyField(source='detenu.nom')
     detenu_prenom = serializers.ReadOnlyField(source='detenu.prenom')
     matricule = serializers.ReadOnlyField(source='detenu.matricule')
+    detenu_nom_complet = serializers.SerializerMethodField()
+    detenu_matricule = serializers.ReadOnlyField(source='detenu.matricule')
     declare_par_nom = serializers.ReadOnlyField(source='declare_par.username')
     valide_par_nom = serializers.ReadOnlyField(source='valide_par.username')
 
@@ -749,6 +829,9 @@ class DecesSerializer(serializers.ModelSerializer):
         model = Deces
         fields = '__all__'
         read_only_fields = ['declare_par', 'valide_par', 'statut', 'is_deleted', 'deleted_at']
+
+    def get_detenu_nom_complet(self, obj):
+        return f"{obj.detenu.nom} {obj.detenu.postnom} {obj.detenu.prenom}".strip()
 
     def validate_detenu(self, value):
         if value.etat == 'DECEDE':
@@ -762,6 +845,7 @@ from rest_framework import serializers
 from .models import TraceurAudit
 
 class TraceurAuditSerializer(serializers.ModelSerializer):
+    id = serializers.UUIDField(source='audit_uuid', read_only=True)
     # On récupère le nom d'utilisateur pour un affichage direct sur le Dashboard
     agent_identifiant = serializers.CharField(source='utilisateur.username', read_only=True, default="SYSTÈME AUTOMATISÉ")
     
@@ -770,6 +854,12 @@ class TraceurAuditSerializer(serializers.ModelSerializer):
     
     # On affiche le nom du modèle ciblé (la table)
     type_entite = serializers.CharField(source='content_type.model', read_only=True)
+    date_action_locale = serializers.SerializerMethodField()
+
+    def get_date_action_locale(self, obj):
+        from django.utils import timezone
+
+        return timezone.localtime(obj.date_action).isoformat()
 
     class Meta:
         model = TraceurAudit
@@ -785,5 +875,204 @@ class TraceurAuditSerializer(serializers.ModelSerializer):
             'agent_identifiant', 
             'date_action', 
             'date_action_formattee', 
-            'adresse_ip'
+            'date_action_locale',
+            'adresse_ip',
+            'module',
+            'entite_cible',
+            'entite_id',
+            'role_utilisateur',
+            'matricule_agent',
+            'etablissement_penitentiaire',
+            'user_agent',
+            'statut_succes_echec',
+            'previous_hash',
+            'entry_hash',
         ]
+
+
+class ProlongationDetentionSerializer(serializers.ModelSerializer):
+    detenu_id = serializers.IntegerField(
+        source="document_initial.detenu_id",
+        read_only=True,
+    )
+    detenu_nom_complet = serializers.SerializerMethodField()
+    detenu_matricule = serializers.CharField(
+        source="document_initial.detenu.matricule",
+        read_only=True,
+    )
+    reference_initiale = serializers.CharField(
+        source="document_initial.numero_document",
+        read_only=True,
+    )
+    reference_prolongation = serializers.CharField(
+        source="document_prolongation.numero_document",
+        read_only=True,
+    )
+    date_expiration_prolongee = serializers.DateField(
+        source="document_prolongation.date_expiration",
+        read_only=True,
+    )
+    verifie_par_nom = serializers.CharField(
+        source="verifie_par.get_full_name",
+        read_only=True,
+        allow_null=True,
+    )
+
+    class Meta:
+        model = ProlongationDetention
+        fields = [
+            "id",
+            "document_initial",
+            "document_prolongation",
+            "detenu_id",
+            "detenu_nom_complet",
+            "detenu_matricule",
+            "reference_initiale",
+            "reference_prolongation",
+            "date_expiration_precedente",
+            "date_expiration_prolongee",
+            "statut_verification",
+            "cree_par",
+            "verifie_par",
+            "verifie_par_nom",
+            "date_verification",
+            "note_verification",
+            "date_creation",
+        ]
+        read_only_fields = [
+            "date_expiration_precedente",
+            "statut_verification",
+            "cree_par",
+            "verifie_par",
+            "date_verification",
+            "note_verification",
+            "date_creation",
+        ]
+
+    def get_detenu_nom_complet(self, obj):
+        detenu = obj.document_initial.detenu
+        return f"{detenu.nom} {detenu.postnom} {detenu.prenom}".strip()
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        request = self.context.get("request")
+        initial = attrs.get(
+            "document_initial",
+            getattr(self.instance, "document_initial", None),
+        )
+        extension = attrs.get(
+            "document_prolongation",
+            getattr(self.instance, "document_prolongation", None),
+        )
+        if initial is None or extension is None:
+            return attrs
+
+        record = ProlongationDetention(
+            document_initial=initial,
+            document_prolongation=extension,
+            date_expiration_precedente=initial.date_expiration,
+            cree_par=request.user if request else None,
+        )
+        try:
+            record.clean()
+        except DjangoValidationError as error:
+            raise serializers.ValidationError(error.message_dict) from error
+        return attrs
+
+    def create(self, validated_data):
+        validated_data["date_expiration_precedente"] = (
+            validated_data["document_initial"].date_expiration
+        )
+        return super().create(validated_data)
+
+
+class TacheVigieSerializer(serializers.ModelSerializer):
+    detenu_nom_complet = serializers.SerializerMethodField()
+    detenu_matricule = serializers.CharField(source="detenu.matricule", read_only=True)
+    document_reference = serializers.CharField(
+        source="document.numero_document",
+        read_only=True,
+        allow_null=True,
+    )
+    assigne_a_nom = serializers.CharField(
+        source="assigne_a.get_full_name",
+        read_only=True,
+        allow_null=True,
+    )
+    cree_par_nom = serializers.CharField(source="cree_par.get_full_name", read_only=True)
+
+    class Meta:
+        model = TacheVigie
+        fields = [
+            "id",
+            "detenu",
+            "detenu_nom_complet",
+            "detenu_matricule",
+            "document",
+            "document_reference",
+            "prolongation",
+            "type_tache",
+            "titre",
+            "description",
+            "niveau",
+            "statut",
+            "date_echeance",
+            "assigne_a",
+            "assigne_a_nom",
+            "cree_par",
+            "cree_par_nom",
+            "termine_par",
+            "resolution",
+            "date_terminee",
+            "date_creation",
+            "date_modification",
+        ]
+        read_only_fields = [
+            "cree_par",
+            "termine_par",
+            "date_terminee",
+            "date_creation",
+            "date_modification",
+        ]
+
+    def get_detenu_nom_complet(self, obj):
+        return f"{obj.detenu.nom} {obj.detenu.postnom} {obj.detenu.prenom}".strip()
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        detenu = attrs.get("detenu", getattr(self.instance, "detenu", None))
+        document = attrs.get("document", getattr(self.instance, "document", None))
+        extension = attrs.get("prolongation", getattr(self.instance, "prolongation", None))
+        assignee = attrs.get("assigne_a", getattr(self.instance, "assigne_a", None))
+
+        if document and detenu and document.detenu_id != detenu.pk:
+            raise serializers.ValidationError({
+                "document": "La pièce doit appartenir au détenu de la tâche."
+            })
+        if extension and detenu and extension.document_initial.detenu_id != detenu.pk:
+            raise serializers.ValidationError({
+                "prolongation": "La prolongation doit appartenir au détenu de la tâche."
+            })
+        if assignee:
+            if assignee.role not in {"DIRECTEUR", "GREFFIER"}:
+                raise serializers.ValidationError({
+                    "assigne_a": "La tâche doit être confiée au greffe ou à la direction."
+                })
+            if detenu and not AffectationUtilisateur.objects.filter(
+                utilisateur=assignee,
+                etablissement_id=detenu.prison_id,
+            ).exists():
+                raise serializers.ValidationError({
+                    "assigne_a": "L'agent doit être affecté au même établissement."
+                })
+        if self.instance is None and attrs.get("statut") in {"TERMINEE", "ANNULEE"}:
+            raise serializers.ValidationError({
+                "statut": "Une nouvelle tâche doit être ouverte puis traitée par un agent."
+            })
+        status = attrs.get("statut", getattr(self.instance, "statut", "OUVERTE"))
+        resolution = attrs.get("resolution", getattr(self.instance, "resolution", ""))
+        if status == "TERMINEE" and not resolution.strip():
+            raise serializers.ValidationError({
+                "resolution": "Renseignez le résultat avant de terminer la tâche."
+            })
+        return attrs

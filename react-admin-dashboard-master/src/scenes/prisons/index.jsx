@@ -1,18 +1,21 @@
 import React, { useState, useEffect } from "react";
-import axios from "axios";
 import {
   Box, Typography, useTheme, alpha, Button, Grid, Stack, Paper,
-  IconButton, Divider, Chip, CircularProgress, Dialog, DialogTitle,
-  DialogContent, TextField, MenuItem, Snackbar, Alert, Tooltip
+  IconButton, Chip, CircularProgress, Dialog, DialogTitle,
+  DialogContent, TextField, Snackbar, Alert, Avatar
 } from "@mui/material";
 import {
   Refresh, AddOutlined, EditOutlined, DeleteSweepOutlined,
   LocationOnOutlined, SupervisorAccountOutlined, CorporateFareOutlined,
-  NumbersOutlined, CloseOutlined, SaveOutlined
+  NumbersOutlined, CloseOutlined, SaveOutlined, ShieldOutlined
 } from "@mui/icons-material";
 import { DataGrid, frFR, GridToolbarQuickFilter, GridToolbarContainer } from "@mui/x-data-grid";
 
 import api from "../../api";
+
+// Imports des Assets (Sceau et Drapeau)
+import sceauRdc from "../../assets/gouvernement rdc.png";
+import drapeauRdc from "../../assets/rdc.png";
 
 // Couleurs Officielles RDC
 const DRC_BLUE = "#007FFF";
@@ -22,8 +25,9 @@ const API_URL = "/prisons/";
 
 const PrisonManager = () => {
   const theme = useTheme();
-  const bc = theme.palette.mode === "dark" ? "#fff" : "#000";
-  const inv = theme.palette.mode === "dark" ? "#000" : "#fff";
+  const isDark = theme.palette.mode === "dark";
+  const bc = isDark ? "#fff" : "#000";
+  const inv = isDark ? "#000" : "#fff";
 
   // États
   const [prisons, setPrisons] = useState([]);
@@ -95,60 +99,182 @@ const PrisonManager = () => {
 
   // --- CONFIGURATION TABLEAU ---
   const CustomToolbar = () => (
-    <GridToolbarContainer sx={{ p: 2, display: 'flex', justifyContent: 'space-between' }}>
-      <GridToolbarQuickFilter sx={{ width: 300 }} />
-      <Button variant="contained" startIcon={<AddOutlined />} onClick={() => handleOpenModal()} sx={{ bgcolor: bc, color: inv, fontWeight: 900, borderRadius: 0 }}>
+    <GridToolbarContainer sx={{ p: 2, display: 'flex', justifyContent: 'space-between', borderBottom: `1px solid ${alpha(bc, 0.1)}` }}>
+      <GridToolbarQuickFilter
+        sx={{
+          width: 300,
+          "& .MuiInputBase-root": { fontFamily: 'monospace', fontWeight: 'bold' }
+        }}
+        placeholder="Rechercher (Code, Nom...)"
+      />
+      <Button
+        variant="contained"
+        startIcon={<AddOutlined />}
+        onClick={() => handleOpenModal()}
+        sx={{
+          bgcolor: DRC_BLUE,
+          color: "#fff",
+          fontWeight: 900,
+          borderRadius: 1,
+          boxShadow: `0 4px 14px 0 ${alpha(DRC_BLUE, 0.39)}`,
+          "&:hover": { bgcolor: "#005bb7" }
+        }}
+      >
         Inscrire une Prison
       </Button>
     </GridToolbarContainer>
   );
 
   const columns = [
-    { field: "code", headerName: "CODE", width: 100, renderCell: (p) => <Typography variant="caption" fontWeight={900} sx={{ color: DRC_BLUE }}>{p.value}</Typography> },
-    { field: "nom", headerName: "NOM DE L'ÉTABLISSEMENT", flex: 1.5, renderCell: (p) => <Typography variant="body2" fontWeight={800}>{p.value.toUpperCase()}</Typography> },
-    { field: "adresse", headerName: "LOCALISATION", flex: 1.5, renderCell: (p) => (
+    {
+      field: "code",
+      headerName: "CODE MATRICULE",
+      width: 140,
+      renderCell: (p) => (
+        <Box sx={{ bgcolor: alpha(DRC_BLUE, 0.1), px: 1, py: 0.5, borderRadius: 1, border: `1px solid ${alpha(DRC_BLUE, 0.3)}` }}>
+          <Typography variant="caption" fontWeight={900} fontFamily="monospace" sx={{ color: isDark ? "#66B2FF" : DRC_BLUE }}>
+            {p.value}
+          </Typography>
+        </Box>
+      )
+    },
+    {
+      field: "nom",
+      headerName: "NOM DE L'ÉTABLISSEMENT",
+      flex: 1.5,
+      renderCell: (p) => (
+        <Typography variant="body2" fontWeight={800} sx={{ letterSpacing: "0.5px" }}>
+          {p.value.toUpperCase()}
+        </Typography>
+      )
+    },
+    {
+      field: "adresse",
+      headerName: "LOCALISATION / VILLE",
+      flex: 1.5,
+      renderCell: (p) => (
         <Stack direction="row" spacing={1} alignItems="center">
-            <LocationOnOutlined sx={{ fontSize: 16, color: DRC_RED }} />
-            <Typography variant="caption">{p.value}</Typography>
+          <LocationOnOutlined sx={{ fontSize: 18, color: DRC_RED }} />
+          <Typography variant="caption" fontWeight={600}>{p.value}</Typography>
         </Stack>
-    )},
-    { field: "capacite", headerName: "CAPACITÉ", width: 120, renderCell: (p) => (
-        <Chip label={`${p.value} places`} size="small" sx={{ fontWeight: 900, borderRadius: 0, bgcolor: alpha(DRC_YELLOW, 0.2), color: bc }} />
-    )},
-    { field: "actions", headerName: "ACTIONS", width: 120, sortable: false, renderCell: (p) => (
+      )
+    },
+    {
+      field: "capacite",
+      headerName: "CAPACITÉ",
+      width: 130,
+      renderCell: (p) => (
+        <Chip
+          label={`${p.value} places`}
+          size="small"
+          icon={<NumbersOutlined style={{ color: inv }} />}
+          sx={{ fontWeight: 900, borderRadius: 1, bgcolor: bc, color: inv, fontFamily: 'monospace' }}
+        />
+      )
+    },
+    {
+      field: "actions",
+      headerName: "ACTIONS",
+      width: 120,
+      sortable: false,
+      renderCell: (p) => (
         <Stack direction="row" spacing={1}>
-          <IconButton size="small" onClick={() => handleOpenModal(p.row)} sx={{ color: DRC_BLUE }}><EditOutlined fontSize="small" /></IconButton>
-          <IconButton size="small" onClick={() => handleDelete(p.row.id)} sx={{ color: DRC_RED }}><DeleteSweepOutlined fontSize="small" /></IconButton>
+          <IconButton size="small" onClick={() => handleOpenModal(p.row)} sx={{ color: DRC_BLUE, bgcolor: alpha(DRC_BLUE, 0.1) }}>
+            <EditOutlined fontSize="small" />
+          </IconButton>
+          <IconButton size="small" onClick={() => handleDelete(p.row.id)} sx={{ color: DRC_RED, bgcolor: alpha(DRC_RED, 0.1) }}>
+            <DeleteSweepOutlined fontSize="small" />
+          </IconButton>
         </Stack>
-    )},
+      )
+    },
   ];
 
-  if (loading && prisons.length === 0) return <Box display="flex" justifyContent="center" p={10}><CircularProgress sx={{ color: DRC_BLUE }} /></Box>;
+  if (loading && prisons.length === 0) return (
+    <Box display="flex" flexDirection="column" justifyContent="center" alignItems="center" height="100vh" gap={2}>
+      <Avatar src={sceauRdc} sx={{ width: 80, height: 80, animation: "pulse 2s infinite" }} />
+      <CircularProgress sx={{ color: DRC_BLUE }} />
+      <Typography variant="caption" fontWeight={800} fontFamily="monospace">CHARGEMENT SÉCURISÉ...</Typography>
+    </Box>
+  );
 
   return (
-    <Box sx={{ p: 4, bgcolor: theme.palette.background.default, minHeight: "100vh" }}>
+    <Box sx={{ p: { xs: 2, md: 4 }, bgcolor: theme.palette.background.default, minHeight: "100vh" }}>
       
-      {/* HEADER STYLE INSTITUTIONNEL */}
-      <Box sx={{ display: 'flex', height: 4, mb: 1 }}>
-        <Box sx={{ flex: 3, bgcolor: DRC_BLUE }} />
-        <Box sx={{ flex: 0.5, bgcolor: DRC_YELLOW }} />
-        <Box sx={{ flex: 0.5, bgcolor: DRC_RED }} />
+      {/* HEADER STYLE INSTITUTIONNEL HIGH-TECH */}
+      <Box sx={{ display: 'flex', height: 4, mb: 1, borderRadius: 1, overflow: 'hidden' }}>
+        <Box sx={{ flex: 1, bgcolor: DRC_BLUE }} />
+        <Box sx={{ flex: 1, bgcolor: DRC_YELLOW }} />
+        <Box sx={{ flex: 1, bgcolor: DRC_RED }} />
       </Box>
 
-      <Box display="flex" justifyContent="space-between" alignItems="center" mb={4} sx={{ borderBottom: `4px solid ${bc}`, pb: 2 }}>
-        <Box>
-            <Typography variant="h4" fontWeight={900} sx={{ letterSpacing: "-1px" }}>
-                CARTOGRAPHIE PÉNITENTIAIRE
+      <Box
+        display="flex"
+        justifyContent="space-between"
+        alignItems="center"
+        mb={4}
+        sx={{
+          borderBottom: `2px solid ${alpha(bc, 0.1)}`,
+          pb: 3,
+          pt: 1
+        }}
+      >
+        <Box display="flex" alignItems="center" gap={3}>
+          {/* Sceau de la République (Rond avec Glow) */}
+          <Box sx={{ position: 'relative' }}>
+            <Avatar
+              src={sceauRdc}
+              alt="Sceau RDC"
+              sx={{
+                width: 75,
+                height: 75,
+                boxShadow: `0 0 20px ${alpha(DRC_YELLOW, 0.4)}`,
+                bgcolor: "#fff",
+                p: 0.5,
+                border: `2px solid ${DRC_YELLOW}`
+              }}
+            />
+          </Box>
+
+          <Box>
+            <Box display="flex" alignItems="center" gap={1} mb={0.5}>
+              <ShieldOutlined sx={{ color: DRC_BLUE, fontSize: 20 }} />
+              <Typography variant="caption" fontWeight={900} sx={{ letterSpacing: "2px", color: DRC_BLUE }}>
+                RÉPUBLIQUE DÉMOCRATIQUE DU CONGO
+              </Typography>
+            </Box>
+            <Typography variant="h4" fontWeight={900} sx={{ letterSpacing: "-1px", textTransform: "uppercase" }}>
+              CARTOGRAPHIE PÉNITENTIAIRE
             </Typography>
-            <Typography variant="caption" fontWeight={800} sx={{ color: DRC_BLUE }}>
-                MINISTÈRE DE LA JUSTICE • DIRECTION DES SERVICES PÉNITENTIAIRES
+            <Typography variant="body2" fontWeight={800} sx={{ opacity: 0.7 }}>
+              MINISTÈRE DE LA JUSTICE • DIRECTION DES SERVICES PÉNITENTIAIRES
             </Typography>
+          </Box>
         </Box>
-        <IconButton onClick={fetchPrisons} sx={{ border: `2px solid ${bc}`, borderRadius: 0 }}><Refresh /></IconButton>
+
+        <Box display="flex" flexDirection="column" alignItems="flex-end" gap={1}>
+          {/* Drapeau RDC */}
+          <Box
+            component="img"
+            src={drapeauRdc}
+            alt="Drapeau RDC"
+            sx={{ width: 60, borderRadius: 1, boxShadow: 2 }}
+          />
+          <IconButton
+            onClick={fetchPrisons}
+            sx={{
+              border: `1px solid ${alpha(bc, 0.2)}`,
+              borderRadius: 1,
+              "&:hover": { bgcolor: alpha(DRC_BLUE, 0.1), color: DRC_BLUE }
+            }}
+          >
+            <Refresh />
+          </IconButton>
+        </Box>
       </Box>
 
-      {/* TABLEAU DES DONNÉES */}
-      <Paper elevation={0} sx={{ border: `2px solid ${bc}`, borderRadius: 0 }}>
+      {/* TABLEAU DES DONNÉES HIGH-TECH */}
+      <Paper elevation={4} sx={{ border: `1px solid ${alpha(bc, 0.1)}`, borderRadius: 2, overflow: 'hidden', backdropFilter: "blur(10px)", bgcolor: alpha(theme.palette.background.paper, 0.9) }}>
         <Box sx={{ height: 700, width: '100%' }}>
           <DataGrid
             rows={prisons}
@@ -156,45 +282,102 @@ const PrisonManager = () => {
             localeText={frFR.components.MuiDataGrid.defaultProps.localeText}
             slots={{ toolbar: CustomToolbar }}
             sx={{
-                "& .MuiDataGrid-columnHeaders": { bgcolor: alpha(bc, 0.05), borderRadius: 0, fontWeight: 900 },
-                "& .MuiDataGrid-cell": { borderBottom: `1px solid ${alpha(bc, 0.1)}` },
-                borderRadius: 0, border: "none"
+                "& .MuiDataGrid-columnHeaders": { bgcolor: alpha(bc, 0.02), fontWeight: 900, textTransform: "uppercase" },
+                "& .MuiDataGrid-cell": { borderBottom: `1px solid ${alpha(bc, 0.05)}` },
+                "& .MuiDataGrid-row:hover": { bgcolor: alpha(DRC_BLUE, 0.04) },
+                border: "none"
             }}
           />
         </Box>
       </Paper>
 
       {/* MODAL GESTION (AJOUT/MODIF) */}
-      <Dialog open={openModal} onClose={() => setOpenModal(false)} fullWidth maxWidth="sm" PaperProps={{ sx: { borderRadius: 0, border: `4px solid ${DRC_BLUE}` } }}>
-        <DialogTitle sx={{ bgcolor: bc, color: inv, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <Typography fontWeight={900}>{currentPrison ? "MODIFIER L'ÉTABLISSEMENT" : "INSCRIRE UN NOUVEL ÉTABLISSEMENT"}</Typography>
-          <IconButton onClick={() => setOpenModal(false)} sx={{ color: inv }}><CloseOutlined /></IconButton>
+      <Dialog
+        open={openModal}
+        onClose={() => setOpenModal(false)}
+        fullWidth
+        maxWidth="md"
+        PaperProps={{
+          sx: {
+            borderRadius: 2,
+            borderTop: `6px solid ${DRC_BLUE}`,
+            backgroundImage: `linear-gradient(to bottom, ${alpha(DRC_BLUE, 0.02)}, transparent)`
+          }
+        }}
+      >
+        <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', pb: 1 }}>
+          <Box display="flex" alignItems="center" gap={1.5}>
+            <CorporateFareOutlined sx={{ color: DRC_BLUE, fontSize: 30 }} />
+            <Box>
+              <Typography variant="h6" fontWeight={900}>
+                {currentPrison ? "MISE À JOUR DE L'ÉTABLISSEMENT" : "INSCRIPTION AU REGISTRE"}
+              </Typography>
+              <Typography variant="caption" fontFamily="monospace" color="textSecondary">
+                PORTAIL D'ADMINISTRATION PÉNITENTIAIRE
+              </Typography>
+            </Box>
+          </Box>
+          <IconButton onClick={() => setOpenModal(false)} sx={{ color: bc }}><CloseOutlined /></IconButton>
         </DialogTitle>
         
-        <DialogContent sx={{ p: 4, mt: 2 }}>
-          <Grid container spacing={3}>
-            <Grid item xs={8}>
-              <TextField fullWidth label="NOM DE LA PRISON" variant="filled" value={formData.nom} onChange={(e) => setFormData({...formData, nom: e.target.value})} InputProps={{ startAdornment: <CorporateFareOutlined sx={{mr: 1}} /> }} />
+        <DialogContent sx={{ p: 4 }}>
+          <Grid container spacing={3} sx={{ mt: 0 }}>
+            <Grid item xs={12} md={8}>
+              <TextField
+                fullWidth label="NOM DE L'ÉTABLISSEMENT PÉNITENTIAIRE" variant="outlined"
+                value={formData.nom} onChange={(e) => setFormData({...formData, nom: e.target.value})}
+                InputProps={{ startAdornment: <CorporateFareOutlined sx={{mr: 1, color: DRC_BLUE}} /> }}
+              />
             </Grid>
-            <Grid item xs={4}>
-              <TextField fullWidth label="CODE" variant="filled" value={formData.code} onChange={(e) => setFormData({...formData, code: e.target.value})} placeholder="KIN-MAK" />
+            <Grid item xs={12} md={4}>
+              <TextField
+                fullWidth label="CODE IDENTIFIANT" variant="outlined"
+                value={formData.code} onChange={(e) => setFormData({...formData, code: e.target.value})}
+                placeholder="Ex: KIN-MAK"
+                InputProps={{ sx: { fontFamily: 'monospace', fontWeight: 'bold', color: DRC_BLUE } }}
+              />
             </Grid>
             <Grid item xs={12}>
-              <TextField fullWidth label="ADRESSE COMPLETE / PROVINCE" variant="filled" value={formData.adresse} onChange={(e) => setFormData({...formData, adresse: e.target.value})} InputProps={{ startAdornment: <LocationOnOutlined sx={{mr: 1}} /> }} />
+              <TextField
+                fullWidth label="ADRESSE COMPLETE / PROVINCE" variant="outlined"
+                value={formData.adresse} onChange={(e) => setFormData({...formData, adresse: e.target.value})}
+                InputProps={{ startAdornment: <LocationOnOutlined sx={{mr: 1, color: DRC_RED}} /> }}
+              />
             </Grid>
-            <Grid item xs={6}>
-              <TextField fullWidth label="CAPACITÉ D'ACCUEIL" type="number" variant="filled" value={formData.capacite} onChange={(e) => setFormData({...formData, capacite: e.target.value})} InputProps={{ startAdornment: <NumbersOutlined sx={{mr: 1}} /> }} />
+            <Grid item xs={12} md={6}>
+              <TextField
+                fullWidth label="CAPACITÉ D'ACCUEIL (PLACES)" type="number" variant="outlined"
+                value={formData.capacite} onChange={(e) => setFormData({...formData, capacite: e.target.value})}
+                InputProps={{ startAdornment: <NumbersOutlined sx={{mr: 1, color: DRC_YELLOW}} /> }}
+              />
             </Grid>
-            <Grid item xs={6}>
-              <TextField fullWidth label="VILLE (ID)" type="number" variant="filled" value={formData.ville} onChange={(e) => setFormData({...formData, ville: e.target.value})} />
+            <Grid item xs={12} md={6}>
+              <TextField
+                fullWidth label="ID VILLE DE RATTACHEMENT" type="number" variant="outlined"
+                value={formData.ville} onChange={(e) => setFormData({...formData, ville: e.target.value})}
+              />
             </Grid>
             <Grid item xs={12}>
-              <TextField fullWidth label="DIRECTEUR DE PRISON" variant="filled" value={formData.directeur} onChange={(e) => setFormData({...formData, directeur: e.target.value})} InputProps={{ startAdornment: <SupervisorAccountOutlined sx={{mr: 1}} /> }} />
+              <TextField
+                fullWidth label="DIRECTEUR EN CHARGE" variant="outlined"
+                value={formData.directeur} onChange={(e) => setFormData({...formData, directeur: e.target.value})}
+                InputProps={{ startAdornment: <SupervisorAccountOutlined sx={{mr: 1, color: bc}} /> }}
+              />
             </Grid>
             
             <Grid item xs={12} sx={{ mt: 2 }}>
-                <Button fullWidth variant="contained" onClick={handleSave} startIcon={<SaveOutlined />} sx={{ bgcolor: DRC_BLUE, color: "#fff", py: 2, fontWeight: 900, borderRadius: 0, "&:hover": { bgcolor: "#005bb7" } }}>
-                    VALIDER ET ENREGISTRER DANS LA BASE
+                <Button
+                  fullWidth variant="contained" size="large"
+                  onClick={handleSave}
+                  startIcon={<SaveOutlined />}
+                  sx={{
+                    bgcolor: DRC_BLUE, color: "#fff", py: 2,
+                    fontWeight: 900, borderRadius: 1, letterSpacing: "1px",
+                    boxShadow: `0 4px 14px 0 ${alpha(DRC_BLUE, 0.39)}`,
+                    "&:hover": { bgcolor: "#005bb7" }
+                  }}
+                >
+                    VALIDER ET SYNCHRONISER LA BASE
                 </Button>
             </Grid>
           </Grid>
@@ -202,8 +385,17 @@ const PrisonManager = () => {
       </Dialog>
 
       {/* TOAST NOTIFICATION */}
-      <Snackbar open={toast.open} autoHideDuration={4000} onClose={() => setToast({...toast, open: false})}>
-        <Alert severity={toast.severity} variant="filled" sx={{ fontWeight: 900, borderRadius: 0 }}>
+      <Snackbar
+        open={toast.open}
+        autoHideDuration={4000}
+        onClose={() => setToast({...toast, open: false})}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+      >
+        <Alert
+          severity={toast.severity}
+          variant="filled"
+          sx={{ fontWeight: 900, borderRadius: 2, boxShadow: 3, alignItems: 'center' }}
+        >
           {toast.message}
         </Alert>
       </Snackbar>

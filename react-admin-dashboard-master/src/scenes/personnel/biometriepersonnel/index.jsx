@@ -3,7 +3,7 @@ import { useParams } from "react-router-dom"; // Ajout de useParams pour récup�
 import {
   Box, Typography, alpha, Button, Grid, TextField,
   Paper, Stack, Divider, MenuItem, Switch, FormControlLabel,
-  Tab, Tabs, LinearProgress, Chip, useTheme
+  Tab, Tabs, LinearProgress, Chip, useTheme, Alert
 } from "@mui/material";
 import {
   FingerprintOutlined, PhotoCameraOutlined, VerifiedUserOutlined,
@@ -34,10 +34,12 @@ const BiometriePersonnel = ({ agentToEdit = null }) => {
   const [formTab, setFormTab] = useState(0);
   const [isScanning, setIsScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState(0);
-  const [cameraError, setCameraError] = useState(false);
+  const [cameraError, setCameraError] = useState("");
+  const [cameraRetry, setCameraRetry] = useState(0);
   const [capturedPhoto, setCapturedPhoto] = useState(null); 
   const [photoFile, setPhotoFile] = useState(null); 
   const videoRef = useRef(null);
+  const cameraStreamRef = useRef(null);
 
   // 2. État pour stocker l'agent récupéré via l'API
   const [fetchedAgent, setFetchedAgent] = useState(null);
@@ -58,7 +60,7 @@ const BiometriePersonnel = ({ agentToEdit = null }) => {
     if (id) {
       const fetchAgent = async () => {
         try {
-          const response = await api.get(`http://127.0.0.1:8000/api/agents/${id}/`);
+          const response = await api.get(`/agents/${id}/`);
           setFetchedAgent(response.data);
         } catch (error) {
           console.error("Erreur de chargement des données de l'agent :", error);
@@ -97,46 +99,69 @@ const BiometriePersonnel = ({ agentToEdit = null }) => {
   };
   
   const handleCapture = () => {
-    if (videoRef.current) {
-      const video = videoRef.current;
-      const canvas = document.createElement("canvas");
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      const ctx = canvas.getContext("2d");
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-
-      const imageData = canvas.toDataURL("image/png");
-      setCapturedPhoto(imageData);
-
-      canvas.toBlob((blob) => {
-        const file = new File([blob], `photo_${formData.matricule || 'agent'}.png`, { type: "image/png" });
-        setPhotoFile(file);
-      }, "image/png");
+    const video = videoRef.current;
+    if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+      setCameraError("La caméra est active, mais aucune image exploitable n’est disponible. Réessayez.");
+      return;
     }
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const context = canvas.getContext("2d");
+    if (!context) {
+      setCameraError("La capture d’image n’a pas pu être préparée.");
+      return;
+    }
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const imageData = canvas.toDataURL("image/png");
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        setCameraError("La capture de la photo a échoué. Reprenez l’image.");
+        return;
+      }
+      setCapturedPhoto(imageData);
+      setPhotoFile(new File([blob], `photo_${formData.matricule || "agent"}.png`, { type: "image/png" }));
+      setCameraError("");
+    }, "image/png");
   };
 
   useEffect(() => {
-    let stream = null;
+    let active = true;
     async function startCamera() {
+      setCameraError("");
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setCameraError("La caméra nécessite un navigateur compatible et une origine HTTPS ou localhost.");
+        return;
+      }
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 } });
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 }, audio: false });
+        if (!active) {
+          stream.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        cameraStreamRef.current = stream;
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
         }
-      } catch (err) {
-        console.error("Erreur d'accès caméra :", err);
-        setCameraError(true);
+      } catch (error) {
+        console.error("Erreur d'accès caméra :", error);
+        const message = error?.name === "NotAllowedError"
+          ? "Accès caméra refusé. Autorisez la caméra dans le navigateur, puis réessayez."
+          : error?.name === "NotFoundError"
+            ? "Aucune caméra n’a été détectée sur cet appareil."
+            : error?.name === "NotReadableError"
+              ? "La caméra est déjà utilisée par une autre application."
+              : "La caméra est indisponible. Vérifiez le navigateur et les permissions.";
+        setCameraError(message);
       }
     }
-    if (!capturedPhoto) {
-        startCamera();
-    }
+    if (!capturedPhoto) startCamera();
     return () => {
-      if (stream) {
-        stream.getTracks().forEach(track => track.stop());
-      }
+      active = false;
+      cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+      cameraStreamRef.current = null;
     };
-  }, [capturedPhoto]);
+  }, [capturedPhoto, cameraRetry]);
 
   const handleStartScan = () => {
     setIsScanning(true);
@@ -398,9 +423,12 @@ const BiometriePersonnel = ({ agentToEdit = null }) => {
               
               <Box sx={{ position: 'relative', borderRadius: '12px', overflow: 'hidden', bgcolor: '#000', height: 280, border: `1px solid ${alpha('#fff', 0.1)}` }}>
                 {cameraError ? (
-                  <Stack alignItems="center" justifyContent="center" sx={{ height: '100%' }}>
+                  <Stack alignItems="center" justifyContent="center" spacing={1} sx={{ height: '100%', px: 2 }}>
                     <PhotoCameraOutlined sx={{ fontSize: 50, opacity: 0.3, mb: 2, color: RDC_RED }} />
-                    <Typography variant="caption" color="error">Caméra non détectée ou accès refusé</Typography>
+                    <Alert severity="warning">{cameraError}</Alert>
+                    <Button size="small" variant="outlined" onClick={() => setCameraRetry((count) => count + 1)}>
+                      Réessayer l’accès caméra
+                    </Button>
                   </Stack>
                 ) : capturedPhoto ? (
                   <Box component="img" src={capturedPhoto} sx={{ width: '100%', height: '100%', objectFit: 'cover' }} />

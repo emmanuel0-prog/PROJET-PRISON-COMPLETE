@@ -1,18 +1,15 @@
 import React, { useState, useEffect } from "react";
 import { 
-  Box, Typography, Paper, Table, TableBody, TableCell, 
+  Box, Typography, Paper, Table, TableBody, TableCell, Grid,
   TableContainer, TableHead, TableRow, Chip, Button, 
-  CircularProgress, Stack, alpha, TextField, MenuItem 
+  CircularProgress, Stack, alpha, TextField, MenuItem, Alert, useTheme
 } from "@mui/material";
 import { 
-  WarningAmberOutlined, 
   NotificationImportantOutlined, 
-  GavelOutlined,
   HistoryOutlined,
   DescriptionOutlined,
   FilterListOutlined
 } from "@mui/icons-material";
-import axios from "axios";
 import { useNavigate } from "react-router-dom";
 import jsPDF from "jspdf";
 import "jspdf-autotable";
@@ -22,8 +19,14 @@ import api from "../../../api";
 const RDC_RED = "#CE1021";
 const RDC_BLUE = "#007FFF";
 const RDC_YELLOW = "#F7D618";
+const localDate = (offsetDays = 0) => {
+  const date = new Date();
+  date.setDate(date.getDate() + offsetDays);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+};
 
 const AlertesEcheances = () => {
+  const theme = useTheme();
   const navigate = useNavigate();
   
   // ÉTATS
@@ -31,34 +34,60 @@ const AlertesEcheances = () => {
   const [parquets, setParquets] = useState([]);
   const [filtreParquet, setFiltreParquet] = useState("TOUS");
   const [loading, setLoading] = useState(true);
+  const [dateDebut, setDateDebut] = useState(() => localDate(-30));
+  const [dateFin, setDateFin] = useState(() => localDate(2));
+  const [recherche, setRecherche] = useState("");
+  const [loadError, setLoadError] = useState("");
 
-  // CHARGEMENT INITIAL
   useEffect(() => {
+    let active = true;
     const fetchData = async () => {
       setLoading(true);
+      setLoadError("");
       try {
         const [resAlertes, resParquets] = await Promise.all([
-          api.get("http://127.0.0.1:8000/api/documents-ecrou/?type=ODP&proche_expiration=true"),
-          api.get("http://127.0.0.1:8000/api/parquets/")
+          api.get("/documents-ecrou/", {
+            params: {
+              type_document: "ODP",
+              proche_expiration: "true",
+              date_debut: dateDebut,
+              date_fin: dateFin,
+            },
+          }),
+          api.get("/parquets/")
         ]);
-        
-        // Tri par date d'expiration (le plus urgent en haut)
-        const sorted = resAlertes.data.sort((a, b) => new Date(a.date_expiration) - new Date(b.date_expiration));
-        setAlertes(sorted);
-        setParquets(resParquets.data);
-      } catch (err) {
-        console.error("Erreur de chargement", err);
+        const asList = (data) => Array.isArray(data) ? data : Array.isArray(data?.results) ? data.results : [];
+        if (active) {
+          setAlertes(asList(resAlertes.data).sort((a, b) => new Date(a.date_expiration) - new Date(b.date_expiration)));
+          setParquets(asList(resParquets.data));
+        }
+      } catch (error) {
+        console.error("Erreur de chargement", error);
+        if (active) setLoadError("Le chargement des échéances a échoué. Vérifiez la connexion et les dates sélectionnées.");
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
     fetchData();
-  }, []);
+    return () => { active = false; };
+  }, [dateDebut, dateFin]);
 
-  // LOGIQUE DE FILTRAGE
-  const alertesFiltrees = alertes.filter(doc => 
-    filtreParquet === "TOUS" || doc.parquet_emetteur === filtreParquet
-  );
+  const alertesFiltrees = alertes.filter((doc) => {
+    const matchesParquet = filtreParquet === "TOUS" || String(doc.parquet_emetteur) === String(filtreParquet);
+    const query = recherche.trim().toLocaleLowerCase("fr");
+    const matchesSearch = !query || [
+      doc.detenu_nom_complet,
+      doc.detenu_matricule,
+      doc.numero_document,
+      doc.parquet_nom,
+    ].some((value) => String(value || "").toLocaleLowerCase("fr").includes(query));
+    return matchesParquet && matchesSearch;
+  });
+  const enRetard = alertesFiltrees.filter((doc) => new Date(`${doc.date_expiration}T00:00:00`) < new Date(new Date().toDateString())).length;
+  const echeanceProche = alertesFiltrees.filter((doc) => {
+    const days = Math.ceil((new Date(`${doc.date_expiration}T00:00:00`) - new Date(new Date().toDateString())) / 86400000);
+    return days >= 0 && days <= 2;
+  }).length;
 
   // FONCTION DE GÉNÉRATION PDF (FORMAT OFFICIEL)
   const genererPDF = () => {
@@ -80,11 +109,11 @@ const AlertesEcheances = () => {
 
     // Table
     const rows = alertesFiltrees.map(item => [
-      item.detenu_nom_complet.toUpperCase(),
+      (item.detenu_nom_complet || "IDENTITÉ INCONNUE").toUpperCase(),
       item.numero_document,
       item.parquet_nom || "Non spécifié",
       new Date(item.date_expiration).toLocaleString("fr-FR"),
-      new Date(item.date_expiration) < new Date() ? "EXPIRÉ" : "À RÉGULARISER"
+      new Date(`${item.date_expiration}T00:00:00`) < new Date(new Date().toDateString()) ? "EXPIRÉ" : "À RÉGULARISER"
     ]);
 
     doc.autoTable({
@@ -105,19 +134,20 @@ const AlertesEcheances = () => {
 
   // CALCUL DE L'URGENCE POUR LE STYLE
   const getUrgencyInfo = (dateExp) => {
-    const diff = new Date(dateExp) - new Date();
-    if (diff < 0) return { label: "EXPIRÉ", color: "#000", bg: "#e0e0e0" };
-    if (diff < 12 * 3600000) return { label: "CRITIQUE (-12H)", color: "#fff", bg: RDC_RED };
-    return { label: "URGENT (-48H)", color: "#000", bg: RDC_YELLOW };
+    const days = Math.ceil((new Date(`${dateExp}T00:00:00`) - new Date(new Date().toDateString())) / 86400000);
+    if (days < 0) return { label: "ÉCHÉANCE DÉPASSÉE", color: RDC_RED, bg: alpha(RDC_RED, 0.12) };
+    if (days === 0) return { label: "ÉCHÉANCE DU JOUR", color: "#fff", bg: RDC_RED };
+    if (days <= 2) return { label: `${days} JOUR(S)`, color: "#6A4D00", bg: alpha(RDC_YELLOW, 0.35) };
+    return { label: `${days} JOURS`, color: theme.palette.text.primary, bg: alpha(RDC_BLUE, 0.1) };
   };
 
   if (loading) return <Box sx={{ display: 'flex', justifyContent: 'center', mt: 10 }}><CircularProgress /></Box>;
 
   return (
-    <Box sx={{ p: 4, bgcolor: "#fdfdfd", minHeight: "100vh" }}>
+    <Box sx={{ p: { xs: 2, md: 4 }, bgcolor: "background.default", minHeight: "100vh" }}>
       
       {/* HEADER & ACTIONS */}
-      <Stack direction={{ xs: "column", md: "row" }} justifyContent="space-between" alignItems="center" spacing={2} sx={{ mb: 4 }}>
+      <Stack direction={{ xs: "column", md: "row" }} justifyContent="space-between" alignItems={{ xs: "stretch", md: "center" }} spacing={2} sx={{ mb: 3 }}>
         <Box>
           <Typography variant="h4" fontWeight={900} sx={{ color: RDC_RED, display: 'flex', alignItems: 'center', gap: 2 }}>
             <NotificationImportantOutlined fontSize="large" /> ALERTES ODP
@@ -127,42 +157,89 @@ const AlertesEcheances = () => {
           </Typography>
         </Box>
 
-        <Stack direction="row" spacing={2}>
+        <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
           <TextField
             select
             size="small"
             label="FILTRER PAR PARQUET"
             value={filtreParquet}
             onChange={(e) => setFiltreParquet(e.target.value)}
-            sx={{ minWidth: 200, bgcolor: "white" }}
+            sx={{ minWidth: 200 }}
             InputProps={{ startAdornment: <FilterListOutlined sx={{ mr: 1, color: "gray" }} /> }}
           >
             <MenuItem value="TOUS">Tous les Parquets</MenuItem>
             {parquets.map(p => <MenuItem key={p.id} value={p.id}>{p.nom}</MenuItem>)}
           </TextField>
 
+          <TextField
+            size="small"
+            type="date"
+            label="Du"
+            value={dateDebut}
+            onChange={(event) => setDateDebut(event.target.value)}
+            InputLabelProps={{ shrink: true }}
+          />
+          <TextField
+            size="small"
+            type="date"
+            label="Au"
+            value={dateFin}
+            onChange={(event) => setDateFin(event.target.value)}
+            InputLabelProps={{ shrink: true }}
+          />
           <Button 
             variant="contained" 
             onClick={genererPDF}
             startIcon={<DescriptionOutlined />}
-            sx={{ bgcolor: "#000", borderRadius: 0, fontWeight: 900, px: 3, "&:hover": { bgcolor: "#333" } }}
+            disabled={alertesFiltrees.length === 0}
+            sx={{ bgcolor: RDC_BLUE, borderRadius: 1, fontWeight: 800, px: 3 }}
           >
             IMPRIMER BORDEREAU
           </Button>
         </Stack>
       </Stack>
 
+      {loadError && <Alert severity="error" sx={{ mb: 2 }}>{loadError}</Alert>}
+      <Grid container spacing={2} sx={{ mb: 2 }}>
+        <Grid item xs={12} sm={4}>
+          <Paper sx={{ p: 2, borderLeft: `4px solid ${RDC_RED}` }}>
+            <Typography variant="caption" color="text.secondary">ÉCHÉANCES DÉPASSÉES</Typography>
+            <Typography variant="h4" fontWeight={800}>{enRetard}</Typography>
+          </Paper>
+        </Grid>
+        <Grid item xs={12} sm={4}>
+          <Paper sx={{ p: 2, borderLeft: `4px solid ${RDC_YELLOW}` }}>
+            <Typography variant="caption" color="text.secondary">À ÉCHÉANCE SOUS 48 H</Typography>
+            <Typography variant="h4" fontWeight={800}>{echeanceProche}</Typography>
+          </Paper>
+        </Grid>
+        <Grid item xs={12} sm={4}>
+          <Paper sx={{ p: 2, borderLeft: `4px solid ${RDC_BLUE}` }}>
+            <Typography variant="caption" color="text.secondary">DOSSIERS DANS LA PÉRIODE</Typography>
+            <Typography variant="h4" fontWeight={800}>{alertesFiltrees.length}</Typography>
+          </Paper>
+        </Grid>
+      </Grid>
+      <TextField
+        fullWidth
+        size="small"
+        label="Rechercher un détenu, matricule, référence ou parquet"
+        value={recherche}
+        onChange={(event) => setRecherche(event.target.value)}
+        sx={{ mb: 2 }}
+      />
+
       {/* TABLEAU */}
-      <TableContainer component={Paper} sx={{ borderRadius: 0, border: "2px solid #000", boxShadow: "none" }}>
+      <TableContainer component={Paper} sx={{ borderRadius: 2, border: "1px solid", borderColor: "divider", boxShadow: "none" }}>
         <Table>
-          <TableHead sx={{ bgcolor: "#000" }}>
+          <TableHead>
             <TableRow>
-              <TableCell sx={{ color: "#fff", fontWeight: 800 }}>DÉTENU</TableCell>
-              <TableCell sx={{ color: "#fff", fontWeight: 800 }}>RÉFÉRENCE ODP</TableCell>
-              <TableCell sx={{ color: "#fff", fontWeight: 800 }}>PARQUET</TableCell>
-              <TableCell sx={{ color: "#fff", fontWeight: 800 }}>ÉCHÉANCE</TableCell>
-              <TableCell sx={{ color: "#fff", fontWeight: 800 }}>URGENCE</TableCell>
-              <TableCell align="right" sx={{ color: "#fff", fontWeight: 800 }}>ACTION</TableCell>
+              <TableCell>DÉTENU</TableCell>
+              <TableCell>RÉFÉRENCE ODP</TableCell>
+              <TableCell>PARQUET</TableCell>
+              <TableCell>ÉCHÉANCE</TableCell>
+              <TableCell>URGENCE</TableCell>
+              <TableCell align="right">ACTION</TableCell>
             </TableRow>
           </TableHead>
           <TableBody>
@@ -174,20 +251,20 @@ const AlertesEcheances = () => {
                 return (
                   <TableRow key={doc.id} hover>
                     <TableCell>
-                      <Typography variant="body2" fontWeight={800}>{doc.detenu_nom_complet.toUpperCase()}</Typography>
+                      <Typography variant="body2" fontWeight={800}>{(doc.detenu_nom_complet || "IDENTITÉ INCONNUE").toUpperCase()}</Typography>
                       <Typography variant="caption" color="textSecondary">Matricule: {doc.detenu_matricule}</Typography>
                     </TableCell>
                     <TableCell sx={{ fontWeight: 700 }}>{doc.numero_document}</TableCell>
                     <TableCell>{doc.parquet_nom || "N/A"}</TableCell>
                     <TableCell>
                       <Typography variant="body2" fontWeight={800} color={urgency.bg === RDC_RED ? RDC_RED : "inherit"}>
-                        {new Date(doc.date_expiration).toLocaleString('fr-FR')}
+                        {new Date(`${doc.date_expiration}T00:00:00`).toLocaleDateString('fr-FR')}
                       </Typography>
                     </TableCell>
                     <TableCell>
-                      <Chip 
-                        label={urgency.label} 
-                        sx={{ bgcolor: urgency.bg, color: urgency.color, fontWeight: 900, borderRadius: 0, width: 140 }} 
+                      <Chip
+                        label={urgency.label}
+                        sx={{ bgcolor: urgency.bg, color: urgency.color, fontWeight: 800, minWidth: 140 }}
                       />
                     </TableCell>
                     <TableCell align="right">

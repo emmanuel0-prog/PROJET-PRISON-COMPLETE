@@ -20,6 +20,12 @@ from .views import (
     ArticleDetailAPIView, 
     CorbeilleAPIView, DecesViewSet, TraceurAuditViewSet
 )
+from .vigie import (
+    ProlongationDetentionViewSet,
+    TacheVigieViewSet,
+    VigieNationaleAPIView,
+    VigieProceduraleAPIView,
+)
 
 
 # 1. Configuration du Router
@@ -46,11 +52,23 @@ router.register(r'absences', AbsenceViewSet)
 router.register(r'plannings', PlanningViewSet, basename='planning')
 router.register(r'deces', DecesViewSet, basename='deces')
 router.register(r'audit-logs', TraceurAuditViewSet, basename='traceur-audit')
+router.register(
+    r'vigie-prolongations',
+    ProlongationDetentionViewSet,
+    basename='vigie-prolongation',
+)
+router.register(
+    r'vigie-taches',
+    TacheVigieViewSet,
+    basename='vigie-tache',
+)
 
 # 2. Les URLs du projet
 urlpatterns = [
     # --- MODULE : INTELLIGENCE & SÉCURITÉ ---
     path('intelligence/dashboard/', IntelligenceDashboardAPI.as_view(), name='intelligence-dashboard'),
+    path('vigie-procedurale/', VigieProceduraleAPIView.as_view(), name='vigie-procedurale'),
+    path('vigie-procedurale/nationale/', VigieNationaleAPIView.as_view(), name='vigie-procedurale-nationale'),
     
     # --- MODULE : GESTION DES STOCKS (CORRIGÉ & COMPLÉTÉ) ---
     # Liste & Création

@@ -8,7 +8,7 @@ import {
   Security, History, Share, Warning, Hub, 
   Person, FactCheck, Gavel 
 } from "@mui/icons-material";
-import axios from "axios";
+import api from "../../../api";
 
 // Thème Couleurs RDC
 const RDC = {
@@ -26,7 +26,7 @@ const IntelligenceDetenu = ({ detenuId }) => {
     const fetchData = async () => {
       try {
         // Remplacer par ton URL d'API réelle
-        const res = await axios.get(`http://localhost:8000/api/intelligence/${detenuId}/`);
+        const res = await api.get(`intelligence/${detenuId}/`);
         setData(res.data);
       } catch (err) {
         console.error("Erreur de chargement", err);

@@ -1,12 +1,8 @@
 import axios from "axios";
 
-// =======================================
-// 🌍 CONFIG API (PRODUCTION + DEV)
-// =======================================
-
-const API_BASE_URL =
-  import.meta.env.VITE_API_URL ||
-  "http://167.71.2.177:8000/api/";
+const API_BASE_URL = (
+  import.meta.env.VITE_API_BASE_URL || "/api/"
+).replace(/\/?$/, "/");
 
 // =======================================
 // 🔥 API PRINCIPALE
@@ -61,10 +57,14 @@ api.interceptors.response.use(
 
   async (error) => {
     const originalRequest = error.config;
+    const requestUrl = originalRequest?.url?.split("?")[0] || "";
+    const isLoginRequest = /(?:^|\/)login\/?$/.test(requestUrl);
 
     // 🔴 TOKEN EXPIRÉ
     if (
       error.response?.status === 401 &&
+      !isLoginRequest &&
+      originalRequest &&
       !originalRequest._retry
     ) {
       originalRequest._retry = true;
@@ -84,7 +84,7 @@ api.interceptors.response.use(
         const refresh = localStorage.getItem("refresh");
 
         const response = await axios.post(
-          `${API_BASE_URL}users/token/refresh/`,
+          `${API_BASE_URL}token/refresh/`,
           { refresh }
         );
 
@@ -104,6 +104,7 @@ api.interceptors.response.use(
         localStorage.removeItem("refresh");
 
         window.location.href = "/login";
+        return Promise.reject(err);
       } finally {
         isRefreshing = false;
       }

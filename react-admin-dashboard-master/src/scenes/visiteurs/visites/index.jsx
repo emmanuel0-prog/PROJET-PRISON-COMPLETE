@@ -1,28 +1,30 @@
 import React, { useState, useEffect } from "react";
 import {
-  Box, Typography, useTheme, alpha, Button, Grid, Stack, Paper, 
-  IconButton, Divider, Chip, Skeleton, Dialog, DialogTitle, 
-  DialogContent, DialogActions, TextField, MenuItem, Menu
+  Alert, Autocomplete, Box, Typography, useTheme, alpha, Button, Grid, Stack, Paper,
+  IconButton, Divider, Chip, Dialog, DialogTitle,
+  DialogContent, DialogActions, TextField, MenuItem, Menu, Snackbar
 } from "@mui/material";
 import { DataGrid, frFR } from "@mui/x-data-grid";
 import {
   AddBoxOutlined, FileDownloadOutlined, PictureAsPdfOutlined,
   TableChartOutlined, DescriptionOutlined, CloseOutlined,
-  PrintOutlined, ShieldOutlined
+  PrintOutlined
 } from "@mui/icons-material";
-import axios from "axios";
 import * as XLSX from "xlsx";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 
 // Assets
 import sceauRdc from "../../../assets/gouvernement rdc.png";
-import drapeauRdc from "../../../assets/rdc.png";
-import api from "../../../api"; // ✅ API CENTRALISÉE
+import api from "../../../api";
 
 const DRC_BLUE = "#007FFF";
 const DRC_YELLOW = "#F7D618";
 const DRC_RED = "#CE1021";
+const localDate = () => {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+};
 
 const CalendrierVisites = () => {
   const theme = useTheme();
@@ -32,30 +34,78 @@ const CalendrierVisites = () => {
   // --- ÉTATS ---
   const [loading, setLoading] = useState(false);
   const [visites, setVisites] = useState([]);
-  const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
+  const [selectedDate, setSelectedDate] = useState(localDate);
   const [openModal, setOpenModal] = useState(false);
   const [anchorEl, setAnchorEl] = useState(null); // Pour le menu export
-
+  const [saving, setSaving] = useState(false);
+  const [detaineeQuery, setDetaineeQuery] = useState("");
+  const [detaineeOptions, setDetaineeOptions] = useState([]);
+  const [searchingDetainees, setSearchingDetainees] = useState(false);
+  const [feedback, setFeedback] = useState({ open: false, message: "", severity: "success" });
   const [formData, setFormData] = useState({
     nom_complet: "",
-    detenu_visite: "",
+    telephone: "",
+    piece_identite_numero: "",
+    detenu_visite: null,
     type_visiteur: "FAMILLE",
-    relation_detenu: "",
-    token: `VISIT-${Math.floor(1000 + Math.random() * 9000)}`
+    relation_detenu: "FAMILLE"
   });
 
   // --- CHARGEMENT ---
   const fetchVisites = async () => {
     setLoading(true);
     try {
-      // Filtrage par date au niveau du backend
       const res = await api.get(`/visiteurs/?date=${selectedDate}`);
-      setVisites(res.data);
-    } catch (err) { console.error("Erreur API:", err); }
+      const data = res.data;
+      setVisites(Array.isArray(data) ? data : Array.isArray(data?.results) ? data.results : []);
+    } catch (err) {
+      setFeedback({ open: true, message: err.response?.data?.detail || "Impossible de charger le registre des visites.", severity: "error" });
+    }
     finally { setLoading(false); }
   };
 
   useEffect(() => { fetchVisites(); }, [selectedDate]);
+
+  useEffect(() => {
+    const query = detaineeQuery.trim();
+    if (query.length < 2) {
+      setDetaineeOptions([]);
+      return undefined;
+    }
+    let active = true;
+    const timer = setTimeout(async () => {
+      setSearchingDetainees(true);
+      try {
+        const response = await api.get("/visiteurs/rechercher_detenu/", { params: { q: query } });
+        if (active) setDetaineeOptions(Array.isArray(response.data) ? response.data : []);
+      } catch (err) {
+        if (active) {
+          setDetaineeOptions([]);
+          setFeedback({ open: true, message: err.response?.data?.detail || "La recherche des détenus a échoué.", severity: "error" });
+        }
+      } finally {
+        if (active) setSearchingDetainees(false);
+      }
+    }, 250);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [detaineeQuery]);
+
+  const openVisitForm = () => {
+    setFormData({
+      nom_complet: "",
+      telephone: "",
+      piece_identite_numero: "",
+      detenu_visite: null,
+      type_visiteur: "FAMILLE",
+      relation_detenu: "FAMILLE"
+    });
+    setDetaineeQuery("");
+    setDetaineeOptions([]);
+    setOpenModal(true);
+  };
 
   // --- LOGIQUE D'EXPORTATION ---
   
@@ -64,10 +114,11 @@ const CalendrierVisites = () => {
     const dataToExport = visites.map(v => ({
       Token: v.token,
       Visiteur: v.nom_complet,
-      Détenu: v.detenu_visite_nom, // Assumé via Serializer
+      Détenu: v.detenu_visite_nom || v.detenu_details?.nom_complet || "N/A",
+      Matricule: v.detenu_visite_matricule || "N/A",
       Type: v.type_visiteur,
       Statut: v.statut,
-      Entrée: new Date(v.heure_entree).toLocaleTimeString()
+      Entrée: v.heure_entree ? new Date(v.heure_entree).toLocaleTimeString() : "N/A"
     }));
 
     const ws = XLSX.utils.json_to_sheet(dataToExport);
@@ -99,14 +150,15 @@ const CalendrierVisites = () => {
 
     autoTable(doc, {
       startY: 45,
-      head: [['TOKEN', 'VISITEUR', 'DÉTENU', 'TYPE', 'STATUT', 'HEURE']],
+      head: [['TOKEN', 'VISITEUR', 'DÉTENU', 'MATRICULE', 'TYPE', 'STATUT', 'HEURE']],
       body: visites.map(v => [
         v.token, 
         v.nom_complet?.toUpperCase(), 
-        v.detenu_visite_nom, 
+        v.detenu_visite_nom || v.detenu_details?.nom_complet || "N/A",
+        v.detenu_visite_matricule || "N/A",
         v.type_visiteur, 
         v.statut,
-        new Date(v.heure_entree).toLocaleTimeString()
+        v.heure_entree ? new Date(v.heure_entree).toLocaleTimeString() : "N/A"
       ]),
       headStyles: { fillColor: [0, 127, 255] },
       styles: { fontSize: 8, font: 'helvetica' }
@@ -118,17 +170,42 @@ const CalendrierVisites = () => {
 
   // --- ACTIONS ---
   const handleSubmit = async () => {
+    if (!formData.nom_complet.trim() || !formData.detenu_visite) {
+      setFeedback({ open: true, message: "Le nom du visiteur et le détenu visité sont obligatoires.", severity: "warning" });
+      return;
+    }
+    setSaving(true);
     try {
-      await api.post("/visiteurs/", formData);
+      const response = await api.post("/visiteurs/", {
+        ...formData,
+        nom_complet: formData.nom_complet.trim(),
+        detenu_visite: formData.detenu_visite.id
+      });
       setOpenModal(false);
-      fetchVisites();
-    } catch (err) { alert("Erreur d'enregistrement."); }
+      setFeedback({
+        open: true,
+        message: response.data.alerte
+          ? `Visite enregistrée avec alerte de sécurité. Référence : ${response.data.token}`
+          : `Visite enregistrée. Référence : ${response.data.token}`,
+        severity: response.data.alerte ? "warning" : "success"
+      });
+      await fetchVisites();
+    } catch (err) {
+      setFeedback({
+        open: true,
+        message: err.response?.data?.error || err.response?.data?.detail || "L'enregistrement de la visite a échoué.",
+        severity: "error"
+      });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const columns = [
     { field: "token", headerName: "ID / TOKEN", width: 120, renderCell: (p) => <Chip label={p.value} size="small" variant="outlined" sx={{ fontWeight: 900, borderRadius: 0 }} /> },
     { field: "nom_complet", headerName: "VISITEUR", flex: 1, renderCell: (p) => <Typography fontWeight={800}>{p.value?.toUpperCase()}</Typography> },
-    { field: "detenu_visite_nom", headerName: "DÉTENU CIBLE", flex: 1 },
+    { field: "detenu_visite_nom", headerName: "DÉTENU CIBLE", flex: 1, valueGetter: (params) => params.row.detenu_visite_nom || params.row.detenu_details?.nom_complet || "N/A" },
+    { field: "detenu_visite_matricule", headerName: "MATRICULE", width: 140, valueGetter: (params) => params.row.detenu_visite_matricule || "N/A" },
     { field: "type_visiteur", headerName: "CATÉGORIE", width: 150, renderCell: ({ value }) => (
       <Chip label={value} size="small" sx={{ 
         bgcolor: value === 'AVOCAT' ? alpha(DRC_YELLOW, 0.2) : value === 'OFFICIEL' ? alpha(DRC_RED, 0.1) : 'transparent',
@@ -167,7 +244,7 @@ const CalendrierVisites = () => {
           <Button 
             variant="contained" 
             startIcon={<AddBoxOutlined />} 
-            onClick={() => setOpenModal(true)}
+            onClick={openVisitForm}
             sx={{ bgcolor: DRC_BLUE, color: "#fff", fontWeight: 900, borderRadius: 0, px: 3 }}
           >
             ENREGISTRER VISITEUR
@@ -226,10 +303,71 @@ const CalendrierVisites = () => {
         </Grid>
       </Grid>
 
-      {/* DIALOGUE D'ENREGISTREMENT (Comme précédemment avec vos nouveaux champs) */}
-      <Dialog open={openModal} onClose={() => setOpenModal(false)} fullWidth maxWidth="sm" PaperProps={{ sx: { borderRadius: 0, border: `4px solid ${bc}` } }}>
-          {/* ... Contenu du formulaire identique en adaptant les champs (nom_complet, detenu_visite, etc.) ... */}
+      <Dialog open={openModal} onClose={() => !saving && setOpenModal(false)} fullWidth maxWidth="sm" PaperProps={{ sx: { borderRadius: 0, border: `2px solid ${DRC_BLUE}` } }}>
+        <DialogTitle sx={{ fontWeight: 900 }}>Enregistrer une visite</DialogTitle>
+        <DialogContent dividers>
+          <Stack spacing={2.5} sx={{ pt: 1 }}>
+            <TextField
+              required
+              autoFocus
+              label="Nom complet du visiteur"
+              value={formData.nom_complet}
+              onChange={(event) => setFormData({ ...formData, nom_complet: event.target.value })}
+              inputProps={{ maxLength: 255 }}
+            />
+            <Autocomplete
+              options={detaineeOptions}
+              value={formData.detenu_visite}
+              loading={searchingDetainees}
+              getOptionLabel={(option) => option.label || ""}
+              isOptionEqualToValue={(option, value) => option.id === value.id}
+              onInputChange={(event, value) => setDetaineeQuery(value)}
+              onChange={(event, value) => setFormData({ ...formData, detenu_visite: value })}
+              noOptionsText={detaineeQuery.trim().length < 2 ? "Saisir au moins deux caractères" : "Aucun détenu trouvé"}
+              renderInput={(params) => <TextField {...params} required label="Détenu visité (nom ou matricule)" />}
+            />
+            <TextField
+              label="Numéro de pièce d'identité"
+              value={formData.piece_identite_numero}
+              onChange={(event) => setFormData({ ...formData, piece_identite_numero: event.target.value })}
+              inputProps={{ maxLength: 50 }}
+            />
+            <TextField
+              label="Téléphone"
+              value={formData.telephone}
+              onChange={(event) => setFormData({ ...formData, telephone: event.target.value })}
+              inputProps={{ maxLength: 20 }}
+            />
+            <TextField
+              select
+              label="Type de visiteur"
+              value={formData.type_visiteur}
+              onChange={(event) => setFormData({ ...formData, type_visiteur: event.target.value })}
+            >
+              {["FAMILLE", "AVOCAT", "AMI", "PROFESSIONNEL", "CONJUGALE", "OFFICIEL"].map((type) => (
+                <MenuItem key={type} value={type}>{type}</MenuItem>
+              ))}
+            </TextField>
+            <TextField
+              label="Lien avec le détenu"
+              value={formData.relation_detenu}
+              onChange={(event) => setFormData({ ...formData, relation_detenu: event.target.value })}
+              inputProps={{ maxLength: 100 }}
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ p: 2 }}>
+          <Button startIcon={<CloseOutlined />} onClick={() => setOpenModal(false)} disabled={saving}>Annuler</Button>
+          <Button variant="contained" onClick={handleSubmit} disabled={saving} sx={{ bgcolor: DRC_BLUE, fontWeight: 800 }}>
+            {saving ? "Enregistrement..." : "Enregistrer"}
+          </Button>
+        </DialogActions>
       </Dialog>
+      <Snackbar open={feedback.open} autoHideDuration={6000} onClose={() => setFeedback({ ...feedback, open: false })}>
+        <Alert severity={feedback.severity} variant="filled" onClose={() => setFeedback({ ...feedback, open: false })}>
+          {feedback.message}
+        </Alert>
+      </Snackbar>
     </Box>
   );
 };

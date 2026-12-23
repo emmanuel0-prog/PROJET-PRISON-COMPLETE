@@ -5,6 +5,7 @@ import os
 import json
 import decimal
 import datetime
+import uuid
 from datetime import datetime, timedelta, date, time
 
 # ==========================================
@@ -30,6 +31,10 @@ from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
+from rest_framework.exceptions import (
+    PermissionDenied,
+    ValidationError as DRFValidationError,
+)
 
 # ==========================================
 # 5. ASYNC / CHANNELS
@@ -41,11 +46,17 @@ from asgiref.sync import async_to_sync
 # 6. AUTH & PERMISSIONS
 # ==========================================
 from users.permissions import HasDynamicPermission
+from .access import (
+    EstablishmentScopeMixin,
+    assert_establishment_access,
+    resolve_write_establishment_id,
+    scope_queryset,
+)
 
 # ==========================================
 # 7. FACE RECOGNITION (SI UTILISÉ)
 # ==========================================
-
+import face_recognition
 import numpy as np
 from io import BytesIO
 from django.core.files.uploadedfile import InMemoryUploadedFile
@@ -80,6 +91,7 @@ from .models import (
 
     # Documents
     DocumentEcrou, DocumentEcrouHistory,
+    ProlongationDetention, TacheVigie,
 
     # Cellules history
     CelluleHistory,
@@ -178,27 +190,40 @@ class ParquetViewSet(viewsets.ModelViewSet):
 # 3. VIEWSET DOSSIERS JUDICIAIRES
 # ==========================================
 
-class DossierJudiciaireViewSet(viewsets.ModelViewSet):
+from rest_framework import viewsets, filters
+from django_filters.rest_framework import DjangoFilterBackend
+# Importer le modèle, le sérialiseur et votre classe de permission personnalisée
+# from .models import DossierJudiciaire
+# from .serializers import DossierJudiciaireSerializer
+# from apps.permissions.permissions import HasDynamicPermission
+
+class DossierJudiciaireViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
+    establishment_lookup = 'detenu__prison'
     permission_classes = [HasDynamicPermission]
-    queryset = DossierJudiciaire.objects.all().select_related('detenu', 'parquet')
+    # Correction : Utilisation de 'parquet_origine' au lieu de 'parquet' non existant
+    queryset = DossierJudiciaire.objects.all().select_related('detenu', 'parquet_origine')
     serializer_class = DossierJudiciaireSerializer
 
     filter_backends = [DjangoFilterBackend, filters.SearchFilter]
-    filterset_fields = ['detenu', 'parquet']
-    search_fields = ['numero_dossier', 'prevention']
+    # Correction : correspond aux clés de ForeignKey réelles
+    filterset_fields = ['detenu', 'parquet_origine']
+
+    # Correction : Remplacement des anciens champs erronés par les vrais champs de texte de votre modèle
+    search_fields = ['numero_rmp', 'numero_rp', 'chef_inculpation', 'magistrat_instructeur']
 
     def get_permissions(self):
+        # Votre système de permissions dynamiques basé sur l'action
         if self.action in ['list', 'retrieve']:
             self.permission_code = 'voir_dossiers'
         else:
             self.permission_code = 'gerer_dossiers'
         return super().get_permissions()
-
 # ==========================================
 # 4. VIEWSET DOCUMENT ÉCROU
 # ==========================================
 
-class DocumentEcrouViewSet(viewsets.ModelViewSet):
+class DocumentEcrouViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
+    establishment_lookup = 'detenu__prison'
     queryset = DocumentEcrou.objects.all().select_related('detenu', 'parquet_emetteur')
     serializer_class = DocumentEcrouSerializer
 
@@ -221,6 +246,7 @@ class DocumentEcrouViewSet(viewsets.ModelViewSet):
         'update': 'gerer_documents',
         'partial_update': 'gerer_documents',
         'destroy': 'gerer_documents',
+        'verifier_document': 'validate_vigie',
     }
 
     def get_permissions(self):
@@ -240,20 +266,50 @@ class DocumentEcrouViewSet(viewsets.ModelViewSet):
         proche_expiration = self.request.query_params.get('proche_expiration')
 
         if proche_expiration == 'true':
-            limite = timezone.now() + timedelta(hours=48)
+            today = timezone.localdate()
+            raw_start = self.request.query_params.get('date_debut')
+            raw_end = self.request.query_params.get('date_fin')
+            try:
+                date_start = date.fromisoformat(raw_start) if raw_start else today
+                date_end = date.fromisoformat(raw_end) if raw_end else today + timedelta(days=2)
+            except ValueError as error:
+                raise DRFValidationError({
+                    'date_debut/date_fin': 'Utilisez le format de date ISO YYYY-MM-DD.'
+                }) from error
+
+            if date_start > date_end:
+                raise DRFValidationError({
+                    'date_fin': 'La date de fin doit être postérieure ou égale à la date de début.'
+                })
+
             queryset = queryset.filter(
                 type_document='ODP',
                 date_expiration__isnull=False,
-                date_expiration__lte=limite
+                date_expiration__gte=date_start,
+                date_expiration__lte=date_end,
             ).order_by('date_expiration')
 
-        return queryset.order_by('-date_emission')
+            return self.scope_establishment(queryset)
+
+        return self.scope_establishment(queryset.order_by('-date_emission'))
 
     # =========================
     # AUDIT
     # =========================
+    def perform_create(self, serializer):
+        defaults = self._validate_write_scope(serializer)
+        from .vigie import create_document_tasks
+
+        with transaction.atomic():
+            document = serializer.save(
+                enregistre_par=self.request.user,
+                **defaults,
+            )
+            create_document_tasks(document, self.request.user)
+
     def perform_update(self, serializer):
         instance = self.get_object()
+        self._validate_write_scope(serializer)
 
         old_data = {
             'type_document': instance.type_document,
@@ -278,27 +334,91 @@ class DocumentEcrouViewSet(viewsets.ModelViewSet):
     # ACTIONS
     # =========================
 
+    @action(detail=True, methods=['post'], url_path='verifier')
+    def verifier_document(self, request, pk=None):
+        document = self.get_object()
+        decision = request.data.get("decision")
+        note = str(request.data.get("note", "")).strip()
+        if decision not in {"VALIDE", "REJETE"}:
+            raise DRFValidationError({
+                "decision": "Choisissez VALIDE ou REJETE."
+            })
+        if decision == "REJETE" and not note:
+            raise DRFValidationError({
+                "note": "La justification du rejet est obligatoire."
+            })
+        if document.enregistre_par_id == request.user.pk:
+            raise PermissionDenied(
+                "La pièce doit être vérifiée par un autre agent habilité."
+            )
+        if decision == "VALIDE":
+            if not document.fichier_scanne or not document.numero_document or not document.date_emission:
+                raise DRFValidationError({
+                    "document": "La référence, la date et la pièce officielle sont requises."
+                })
+
+        document.verification_statut = decision
+        document.verifie_par = request.user
+        document.date_verification = timezone.now()
+        document.note_verification = note
+        document.save()
+
+        open_tasks = TacheVigie.objects.filter(
+            document=document,
+            type_tache="VERIFIER_TITRE",
+            statut__in=("OUVERTE", "EN_COURS"),
+        )
+        for task in open_tasks:
+            task.statut = "TERMINEE"
+            task.termine_par = request.user
+            task.date_terminee = document.date_verification
+            task.resolution = note or "Vérification humaine terminée."
+            task.save()
+
+        if decision == "REJETE":
+            TacheVigie.objects.get_or_create(
+                cle_automatique=f"document-{document.pk}-regularisation",
+                defaults={
+                    "detenu": document.detenu,
+                    "document": document,
+                    "type_tache": "REGULARISER_TITRE",
+                    "titre": f"Régulariser la pièce {document.numero_document}",
+                    "description": note,
+                    "niveau": "CRITIQUE",
+                    "date_echeance": timezone.localdate(),
+                    "cree_par": request.user,
+                },
+            )
+        return Response(self.get_serializer(document).data)
+
     @action(detail=False, methods=['get'], url_path='count-alertes')
     def count_alertes(self, request):
-        limite = timezone.now() + timedelta(hours=48)
+        aujourd_hui = timezone.localdate()
+        limite = aujourd_hui + timedelta(days=2)
 
-        count = DocumentEcrou.objects.filter(
+        count = self.scope_establishment(DocumentEcrou.objects.filter(
             est_archive=False,
             type_document='ODP',
             date_expiration__isnull=False,
-            date_expiration__lte=limite
-        ).count()
+            date_expiration__gte=aujourd_hui,
+            date_expiration__lte=limite,
+        )).count()
 
         return Response({'count': count})
 
     @action(detail=False, methods=['get'], url_path='corbeille')
     def view_corbeille(self, request):
-        docs = DocumentEcrou.objects.filter(est_archive=True).order_by('-date_archivage')
+        docs = self.scope_establishment(
+            DocumentEcrou.objects.filter(est_archive=True).order_by('-date_archivage')
+        )
         return Response(self.get_serializer(docs, many=True).data)
 
     @action(detail=True, methods=['post'], url_path='restaurer')
     def restaurer_document(self, request, pk=None):
-        doc = get_object_or_404(DocumentEcrou, pk=pk, est_archive=True)
+        doc = get_object_or_404(
+            self.scope_establishment(DocumentEcrou.objects.filter(est_archive=True)),
+            pk=pk,
+        )
         doc.est_archive = False
         doc.date_archivage = None
         doc.save()
@@ -307,6 +427,7 @@ class DocumentEcrouViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['get'], url_path='historique')
     def voir_historique(self, request, pk=None):
+        self.get_object()
         logs = DocumentEcrouHistory.objects.filter(document_id=pk).order_by('-date_action')
         return Response(DocumentEcrouHistorySerializer(logs, many=True).data)
 # Fin ViewSets pour Dossiers avec logique métier intégrée
@@ -346,11 +467,11 @@ class CantineViewSet(viewsets.ViewSet):
             return Response([])
 
         # On ne cherche que les détenus présents physiquement
-        detenus = Detenu.objects.filter(
+        detenus = scope_queryset(Detenu.objects.filter(
             Q(nom__icontains=query) | 
             Q(postnom__icontains=query) |
             Q(matricule__icontains=query)
-        ).exclude(etat='ABSENT')[:10]
+        ).exclude(etat='ABSENT'), request.user, 'prison')[:10]
 
         serializer = DetenuCantineSerializer(detenus, many=True)
         return Response(serializer.data)
@@ -358,7 +479,11 @@ class CantineViewSet(viewsets.ViewSet):
     # 2. ARTICLES DISPONIBLES
     @action(detail=False, methods=['get'])
     def articles(self, request):
-        articles = ArticleCantine.objects.filter(disponible=True, stock__gt=0)
+        articles = scope_queryset(
+            ArticleCantine.objects.filter(disponible=True, stock__gt=0),
+            request.user,
+            'prison',
+        )
         serializer = ArticleCantineSerializer(articles, many=True)
         return Response(serializer.data)
 
@@ -379,7 +504,9 @@ class CantineViewSet(viewsets.ViewSet):
             # Emploi de transaction.atomic pour garantir que soit tout passe, soit tout échoue
             with db_transaction.atomic():
                 # select_for_update() verrouille la ligne en BDD pour éviter les doubles débits
-                detenu = Detenu.objects.select_for_update().get(id=detenu_id)
+                detenu = scope_queryset(
+                    Detenu.objects.select_for_update(), request.user, 'prison'
+                ).get(id=detenu_id)
 
                 # --- A. SÉCURITÉ MÉDICALE ---
                 regime = getattr(detenu, 'regime', 'Normal')
@@ -410,7 +537,11 @@ class CantineViewSet(viewsets.ViewSet):
                 # --- C. MISE À JOUR DES STOCKS ET DÉBIT ---
                 articles_a_enregistrer = []
                 for item in panier:
-                    art = ArticleCantine.objects.select_for_update().get(id=item.get('id'))
+                    art = scope_queryset(
+                        ArticleCantine.objects.select_for_update(),
+                        request.user,
+                        'prison',
+                    ).get(id=item.get('id'))
                     quantite_voulue = int(item.get('quantite', 1))
                     
                     if art.stock < quantite_voulue:
@@ -449,20 +580,24 @@ from datetime import date
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def historique_detenu(request, detenu_id):
-
-    # 🔐 Vérification permission dynamique
-    if not HasDynamicPermission().has_permission(request, None, ["historique_detenu"]):
+    if not check_permission(request, "view_detenu_history"):
         return Response({"error": "Accès refusé"}, status=403)
 
     try:
-        detenu = Detenu.objects.get(id=detenu_id)
+        detenu = scope_queryset(
+            Detenu.objects.all(),
+            request.user,
+            "prison",
+        ).get(pk=detenu_id)
 
         today = date.today()
         age = today.year - detenu.date_naissance.year - (
             (today.month, today.day) < (detenu.date_naissance.month, detenu.date_naissance.day)
         )
 
-        consultations = Consultation.objects.filter(detenu=detenu).order_by('-date_creation')
+        consultations = Consultation.objects.filter(
+            detenu=detenu,
+        ).order_by('-date_creation')
         serializer = ConsultationSerializer(consultations, many=True)
 
         return Response({
@@ -494,12 +629,17 @@ class DashboardStatsView(APIView):
     permission_code = "dashboard_view"
 
     def get(self, request):
-        total = Detenu.objects.count()
-
-        prevenus = Detenu.objects.filter(statut_juridique='prevenu').count()
-        condamnes = Detenu.objects.filter(statut_juridique='condamne').count()
-
-        avec_bio = Detenu.objects.filter(empreinte_principale__isnull=False).count()
+        detenus = scope_queryset(Detenu.objects.all(), request.user, "prison")
+        total = detenus.count()
+        prevenus = detenus.filter(
+            statut_juridique__in=["PREVENU", "DETENU_PREVENTIF"]
+        ).count()
+        condamnes = detenus.filter(
+            statut_juridique__in=["CONDAMNE", "CONDAMNE_PREVENTIF"]
+        ).count()
+        avec_bio = detenus.filter(
+            Q(empreinte__isnull=False) | Q(face__isnull=False) | Q(biometrie__isnull=False)
+        ).distinct().count()
         couverture = (avec_bio / total * 100) if total > 0 else 0
 
         return Response({
@@ -522,7 +662,8 @@ def get_client_ip(request):
     return ip
 
 
-class DetenuViewSet(viewsets.ModelViewSet):
+class DetenuViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
+    establishment_lookup = 'prison'
 
     # 🔐 BASE PERMISSIONS
     permission_classes = [IsAuthenticated, HasDynamicPermission]
@@ -582,7 +723,7 @@ class DetenuViewSet(viewsets.ModelViewSet):
         if self.action == 'corbeille':
             return base_query.filter(est_supprime=True)
 
-        return base_query.filter(est_supprime=False)
+        return self.scope_establishment(base_query.filter(est_supprime=False))
 
     # --- 1. LIBÉRATION ---
     @action(detail=True, methods=['post'], url_path='liberer')
@@ -727,7 +868,8 @@ class DetenuViewSet(viewsets.ModelViewSet):
     
 
 
-class PavillonViewSet(viewsets.ModelViewSet):
+class PavillonViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
+    establishment_lookup = 'prison'
     queryset = Pavillon.objects.all()
     serializer_class = PavillonSerializer
 
@@ -765,7 +907,7 @@ class PavillonViewSet(viewsets.ModelViewSet):
         return [IsAuthenticated(), HasDynamicPermission()]
 
     def get_queryset(self):
-        return Pavillon.objects.filter(is_deleted=False)
+        return self.scope_establishment(Pavillon.objects.filter(is_deleted=False))
 
     # --- SUPPRESSION LOGIQUE (CORBEILLE) ---
     def destroy(self, request, *args, **kwargs):
@@ -788,6 +930,7 @@ class PavillonViewSet(viewsets.ModelViewSet):
             "description": instance.description
         }
 
+        self._validate_write_scope(serializer)
         updated_instance = serializer.save()
 
         PavillonHistory.objects.create(
@@ -802,13 +945,13 @@ class PavillonViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'])
     def corbeille(self, request):
-        pavillons = Pavillon.objects.filter(is_deleted=True)
+        pavillons = self.scope_establishment(Pavillon.objects.filter(is_deleted=True))
         serializer = self.get_serializer(pavillons, many=True)
         return Response(serializer.data)
 
     @action(detail=True, methods=['post'])
     def restaurer(self, request, pk=None):
-        pavillon = Pavillon.objects.get(pk=pk)
+        pavillon = get_object_or_404(self.scope_establishment(Pavillon.objects.all()), pk=pk)
         pavillon.is_deleted = False
         pavillon.save()
 
@@ -836,7 +979,8 @@ class PavillonViewSet(viewsets.ModelViewSet):
 # =========================================================
 # CELLULE VIEWSET
 # =========================================================
-class CelluleViewSet(viewsets.ModelViewSet):
+class CelluleViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
+    establishment_lookup = 'pavillon__prison'
     serializer_class = CelluleSerializer
     filter_backends = [DjangoFilterBackend]
     filterset_fields = ['pavillon']
@@ -869,7 +1013,9 @@ class CelluleViewSet(viewsets.ModelViewSet):
         return [IsAuthenticated(), HasDynamicPermission()]
 
     def get_queryset(self):
-        return Cellule.objects.filter(is_deleted=False).order_by('numero')
+        return self.scope_establishment(
+            Cellule.objects.filter(is_deleted=False).order_by('numero')
+        )
 
     # --- AUDIT TRAIL ---
     def perform_update(self, serializer):
@@ -881,6 +1027,7 @@ class CelluleViewSet(viewsets.ModelViewSet):
             "pavillon": instance.pavillon.nom
         }
 
+        self._validate_write_scope(serializer)
         updated_instance = serializer.save()
 
         CelluleHistory.objects.create(
@@ -905,7 +1052,7 @@ class CelluleViewSet(viewsets.ModelViewSet):
     # --- CORBEILLE ---
     @action(detail=False, methods=['get'], url_path='corbeille')
     def get_corbeille(self, request):
-        deleted_cells = Cellule.objects.filter(is_deleted=True)
+        deleted_cells = self.scope_establishment(Cellule.objects.filter(is_deleted=True))
 
         pavillon_id = request.query_params.get('pavillon')
         if pavillon_id:
@@ -917,7 +1064,10 @@ class CelluleViewSet(viewsets.ModelViewSet):
     # --- RESTAURATION ---
     @action(detail=True, methods=['post'], url_path='restaurer')
     def restaurer_cellule(self, request, pk=None):
-        cellule = Cellule.objects.get(pk=pk, is_deleted=True)
+        cellule = get_object_or_404(
+            self.scope_establishment(Cellule.objects.filter(is_deleted=True)),
+            pk=pk,
+        )
         cellule.is_deleted = False
         cellule.save()
 
@@ -926,6 +1076,7 @@ class CelluleViewSet(viewsets.ModelViewSet):
     # --- HISTORIQUE ---
     @action(detail=True, methods=['get'], url_path='historique')
     def voir_historique(self, request, pk=None):
+        self.get_object()
         logs = CelluleHistory.objects.filter(cellule_id=pk).order_by('-date_modification')
         return Response(logs.values())
 
@@ -948,7 +1099,8 @@ from .serializers import (
 
 
 
-class AffectationCelluleViewSet(viewsets.ModelViewSet):
+class AffectationCelluleViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
+    establishment_lookup = 'detenu__prison'
     serializer_class = AffectationCelluleSerializer
     queryset = AffectationCellule.objects.filter(is_deleted=False)\
         .select_related('detenu', 'cellule__pavillon')\
@@ -1001,7 +1153,7 @@ class AffectationCelluleViewSet(viewsets.ModelViewSet):
     # ---------------------------
     @action(detail=False, methods=['get'])
     def corbeille(self, request):
-        deleted_queryset = AffectationCellule.objects.filter(is_deleted=True)\
+        deleted_queryset = self.scope_establishment(AffectationCellule.objects.filter(is_deleted=True))\
             .select_related('detenu', 'cellule__pavillon')\
             .order_by('-date_entree')
 
@@ -1014,7 +1166,10 @@ class AffectationCelluleViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'])
     def restaurer(self, request, pk=None):
         try:
-            instance = AffectationCellule.objects.get(pk=pk, is_deleted=True)
+            instance = get_object_or_404(
+                self.scope_establishment(AffectationCellule.objects.filter(is_deleted=True)),
+                pk=pk,
+            )
 
             instance.is_deleted = False
             instance.save()
@@ -1068,7 +1223,8 @@ class TribunalViewSet(viewsets.ModelViewSet):
 
 
 
-class MouvementExterieurViewSet(viewsets.ModelViewSet):
+class MouvementExterieurViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
+    establishment_lookup = 'detenu__prison'
     serializer_class = MouvementExterieurSerializer
     queryset = MouvementExterieur.objects.all()
 
@@ -1109,7 +1265,9 @@ class MouvementExterieurViewSet(viewsets.ModelViewSet):
         return [IsAuthenticated(), HasDynamicPermission()]
 
     def get_queryset(self):
-        return MouvementExterieur.objects.filter(is_deleted=False).order_by('-heure_sortie')
+        return self.scope_establishment(
+            MouvementExterieur.objects.filter(is_deleted=False).order_by('-heure_sortie')
+        )
 
     # --- UTILITAIRE : CAPTURE D'ÉTAT ---
     def capture_etat(self, instance):
@@ -1126,6 +1284,7 @@ class MouvementExterieurViewSet(viewsets.ModelViewSet):
     # --- UPDATE AVEC HISTORIQUE ---
     def perform_update(self, serializer):
         instance = self.get_object()
+        self._validate_write_scope(serializer)
         etat_ancien = self.capture_etat(instance)
 
         updated_instance = serializer.save()
@@ -1171,7 +1330,9 @@ class MouvementExterieurViewSet(viewsets.ModelViewSet):
     # --- CORBEILLE ---
     @action(detail=False, methods=['get'], url_path='corbeille')
     def corbeille(self, request):
-        supprimes = MouvementExterieur.objects.filter(is_deleted=True).order_by('-deleted_at')
+        supprimes = self.scope_establishment(
+            MouvementExterieur.objects.filter(is_deleted=True).order_by('-deleted_at')
+        )
         serializer = self.get_serializer(supprimes, many=True)
         return Response(serializer.data)
 
@@ -1179,7 +1340,12 @@ class MouvementExterieurViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], url_path='restaurer')
     def restaurer(self, request, pk=None):
         try:
-            instance = MouvementExterieur.objects.get(pk=pk, is_deleted=True)
+            instance = get_object_or_404(
+                self.scope_establishment(
+                    MouvementExterieur.objects.filter(is_deleted=True)
+                ),
+                pk=pk,
+            )
 
             instance.is_deleted = False
             instance.deleted_at = None
@@ -1211,7 +1377,9 @@ class MouvementExterieurViewSet(viewsets.ModelViewSet):
         matricule = request.data.get('matricule')
 
         try:
-            detenu = Detenu.objects.get(matricule=matricule)
+            detenu = scope_queryset(
+                Detenu.objects.all(), request.user, 'prison'
+            ).get(matricule=matricule)
 
             return Response({
                 "id": detenu.id,
@@ -1231,7 +1399,9 @@ class MouvementExterieurViewSet(viewsets.ModelViewSet):
         matricule = request.data.get('matricule')
 
         try:
-            detenu = Detenu.objects.get(matricule=matricule)
+            detenu = scope_queryset(
+                Detenu.objects.all(), request.user, 'prison'
+            ).get(matricule=matricule)
         except Detenu.DoesNotExist:
             return Response({"error": "Détenu introuvable."}, status=404)
 
@@ -1251,6 +1421,7 @@ class MouvementExterieurViewSet(viewsets.ModelViewSet):
         serializer = self.get_serializer(data=data)
 
         if serializer.is_valid():
+            self._validate_write_scope(serializer)
             mouvement = serializer.save()
 
             HistoriqueMouvement.objects.create(
@@ -1298,7 +1469,9 @@ class MouvementExterieurViewSet(viewsets.ModelViewSet):
     
 from rest_framework.permissions import IsAuthenticated
 
-class PrisonViewSet(viewsets.ModelViewSet):
+class PrisonViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
+    establishment_lookup = 'pk'
+    national_scope_roles = {"ADMIN", "INSPECTEUR", "MINISTRE"}
     queryset = Prison.objects.all()
     serializer_class = PrisonSerializer
 
@@ -1323,6 +1496,27 @@ class PrisonViewSet(viewsets.ModelViewSet):
         self.permission_code = perms[0]
 
         return [IsAuthenticated(), HasDynamicPermission()]
+
+    def _require_prison_administrator(self):
+        user = self.request.user
+        if not (user.is_superuser or getattr(user, "role", "") == "ADMIN"):
+            from rest_framework.exceptions import PermissionDenied
+
+            raise PermissionDenied(
+                "Seuls les administrateurs nationaux peuvent modifier les établissements."
+            )
+
+    def perform_create(self, serializer):
+        self._require_prison_administrator()
+        serializer.save()
+
+    def perform_update(self, serializer):
+        self._require_prison_administrator()
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        self._require_prison_administrator()
+        instance.delete()
 
 
 
@@ -1358,7 +1552,11 @@ class VieCarceraleAPIView(APIView):
         heure_actuelle = maintenant.time()
 
         # 1. PLANNING
-        planning_queryset = ActiviteJournaliere.objects.all().order_by('heure_debut')
+        planning_queryset = scope_queryset(
+            ActiviteJournaliere.objects.all().order_by('heure_debut'),
+            request.user,
+            'prison',
+        )
 
         planning_data = []
 
@@ -1382,7 +1580,11 @@ class VieCarceraleAPIView(APIView):
 
         # 2. CANTINE
         try:
-            ration = RationAlimentaire.objects.filter(date=datetime.today()).latest('id')
+            ration = scope_queryset(
+                RationAlimentaire.objects.filter(date=timezone.localdate()),
+                request.user,
+                'prison',
+            ).latest('id')
 
             cantine_data = {
                 "repas_actuel": ration.get_repas_display(),
@@ -1402,7 +1604,7 @@ class VieCarceraleAPIView(APIView):
             }
 
         # 3. CORVÉES
-        corvees = Corvee.objects.all()
+        corvees = scope_queryset(Corvee.objects.all(), request.user, 'prison')
 
         corvees_data = [{
             "id": c.id,
@@ -1434,7 +1636,9 @@ def get_presence_list(request):
     if not check_permission(request, "view_detenu_presence"):
         return Response({"error": "Accès refusé"}, status=403)
 
-    detenus = Detenu.objects.all().order_by('nom')
+    detenus = scope_queryset(
+        Detenu.objects.all().order_by('nom'), request.user, 'prison'
+    )
     serializer = DetenuPresenceSerializer(detenus, many=True)
     return Response(serializer.data)
 
@@ -1446,7 +1650,9 @@ def update_presence(request, detenu_id):
         return Response({"error": "Accès refusé"}, status=403)
 
     try:
-        detenu = Detenu.objects.get(pk=detenu_id)
+        detenu = scope_queryset(
+            Detenu.objects.all(), request.user, 'prison'
+        ).get(pk=detenu_id)
         new_status = request.data.get('status')
 
         valides = ['PRÉSENT', 'ABSENT', 'EN ATTENTE']
@@ -1475,7 +1681,9 @@ def liste_mouvements(request):
     if not check_permission(request, "view_mouvement_list"):
         return Response({"error": "Accès refusé"}, status=403)
 
-    mouvements = MouvementExterieur.objects.filter(
+    mouvements = scope_queryset(
+        MouvementExterieur.objects.all(), request.user, 'detenu__prison'
+    ).filter(
         heure_sortie__date=timezone.now().date()
     )
 
@@ -1491,7 +1699,9 @@ def enregistrer_sortie(request):
         return Response({"error": "Accès refusé"}, status=403)
 
     try:
-        detenu = Detenu.objects.get(matricule=request.data.get('matricule'))
+        detenu = scope_queryset(
+            Detenu.objects.all(), request.user, 'prison'
+        ).get(matricule=request.data.get('matricule'))
 
         mouvement = MouvementExterieur.objects.create(
             detenu=detenu,
@@ -1517,7 +1727,9 @@ def pointer_retour(request, pk):
         return Response({"error": "Accès refusé"}, status=403)
 
     try:
-        mouvement = MouvementExterieur.objects.get(pk=pk)
+        mouvement = scope_queryset(
+            MouvementExterieur.objects.all(), request.user, 'detenu__prison'
+        ).get(pk=pk)
 
         mouvement.statut = 'RETOURNE'
         mouvement.heure_retour = timezone.now()
@@ -1533,7 +1745,8 @@ def pointer_retour(request, pk):
 
 
 
-class ConsultationViewSet(viewsets.ModelViewSet):
+class ConsultationViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
+    establishment_lookup = 'detenu__prison'
     serializer_class = ConsultationSerializer
     permission_classes = [IsAuthenticated]
 
@@ -1556,7 +1769,7 @@ class ConsultationViewSet(viewsets.ModelViewSet):
         return [IsAuthenticated(), HasDynamicPermission()]
 
     def get_queryset(self):
-        return Consultation.objects.all().annotate(
+        queryset = Consultation.objects.all().annotate(
             priorite_poids=Case(
                 When(priorite='URGENT', then=1),
                 When(priorite='HAUTE', then=2),
@@ -1565,6 +1778,7 @@ class ConsultationViewSet(viewsets.ModelViewSet):
                 output_field=IntegerField(),
             )
         ).order_by('priorite_poids', '-date_creation')
+        return self.scope_establishment(queryset)
     
 
 # 2. Vue pour les statistiques du Dashboard
@@ -1576,7 +1790,11 @@ def medical_dashboard_stats(request):
         return Response({"error": "Accès refusé"}, status=403)
 
     today = timezone.now().date()
-    qs = Consultation.objects.filter(date_creation__date=today)
+    qs = scope_queryset(
+        Consultation.objects.filter(date_creation__date=today),
+        request.user,
+        'detenu__prison',
+    )
 
     total = qs.count()
     traites = qs.filter(statut='TRAITÉ').count()
@@ -1598,7 +1816,9 @@ def update_consultation_status(request, pk):
         return Response({"error": "Accès refusé"}, status=403)
 
     try:
-        consultation = Consultation.objects.get(pk=pk)
+        consultation = scope_queryset(
+            Consultation.objects.all(), request.user, 'detenu__prison'
+        ).get(pk=pk)
         statut = request.data.get('statut')
 
         valeurs = [v[0] for v in Consultation.STATUTS]
@@ -1657,7 +1877,8 @@ class ParquetViewSet(viewsets.ModelViewSet):
 # =========================================================
 # VISITEUR VIEWSET
 # =========================================================
-class VisiteurViewSet(viewsets.ModelViewSet):
+class VisiteurViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
+    establishment_lookup = 'detenu_visite__prison'
 
     queryset = Visiteur.objects.all().order_by('-heure_entree')
     serializer_class = VisiteurSerializer
@@ -1698,7 +1919,7 @@ class VisiteurViewSet(viewsets.ModelViewSet):
     # FILTRE PAR DATE
     # =========================================================
     def get_queryset(self):
-        queryset = Visiteur.objects.all()
+        queryset = self.scope_establishment(Visiteur.objects.all())
         date_param = self.request.query_params.get('date')
 
         if date_param:
@@ -1721,10 +1942,10 @@ class VisiteurViewSet(viewsets.ModelViewSet):
 
         un_mois_ago = timezone.now() - timedelta(days=30)
 
-        nb_connexions = Visiteur.objects.filter(
+        nb_connexions = self.scope_establishment(Visiteur.objects.filter(
             piece_identite_numero=piece_no,
             heure_entree__gte=un_mois_ago
-        ).values('detenu_visite').distinct().count()
+        )).values('detenu_visite').distinct().count()
 
         alerte = False
         notes = ""
@@ -1745,15 +1966,18 @@ class VisiteurViewSet(viewsets.ModelViewSet):
 
         serializer = self.get_serializer(data=data)
         serializer.is_valid(raise_exception=True)
+        defaults = self._validate_write_scope(serializer)
 
         visite = serializer.save(
+            **defaults,
+            token=f"VISIT-{uuid.uuid4().hex.upper()}",
             alerte_securite=alerte,
             notes_renseignement=notes
         )
 
         return Response({
             "id": visite.id,
-            "token": visite.token or f"VZ-{visite.id + 1000}",
+            "token": visite.token,
             "alerte": alerte
         }, status=status.HTTP_201_CREATED)
 
@@ -1820,7 +2044,7 @@ class VisiteurViewSet(viewsets.ModelViewSet):
     # =========================================================
     @action(detail=False, methods=['get'])
     def analyse_strategique(self, request):
-        stats = Visiteur.objects.values('detenu_visite__nom') \
+        stats = self.scope_establishment(Visiteur.objects.all()).values('detenu_visite__nom') \
             .annotate(total=Count('id')) \
             .order_by('-total')[:10]
 
@@ -1836,14 +2060,17 @@ class VisiteurViewSet(viewsets.ModelViewSet):
         if len(query) < 2:
             return Response([])
 
-        detenus = Detenu.objects.filter(
-            Q(nom__icontains=query) |
-            Q(matricule__icontains=query)
-        )[:10]
+        detenus = scope_queryset(Detenu.objects.filter(
+            (Q(nom__icontains=query) |
+             Q(postnom__icontains=query) |
+             Q(prenom__icontains=query) |
+             Q(matricule__icontains=query)),
+            est_supprime=False,
+        ).exclude(statut_juridique__in=['LIBERE', 'MORT']), request.user, 'prison')[:10]
 
         data = [{
             "id": d.id,
-            "label": f"{d.matricule} - {d.nom.upper()}",
+            "label": f"{d.matricule} - {' '.join(part for part in (d.nom, d.postnom, d.prenom) if part).upper()}",
             "photo": request.build_absolute_uri(d.photo.url) if d.photo else None
         } for d in detenus]
 
@@ -1875,7 +2102,7 @@ def cloturer_visite_scan(request):
         )
 
     try:
-        visite = Visiteur.objects.filter(
+        visite = scope_queryset(Visiteur.objects.all(), request.user, 'detenu_visite__prison').filter(
             piece_identite_numero=qr_data,
             statut='EN PARLOIR'
         ).latest('heure_entree')
@@ -1911,7 +2138,9 @@ def cloturer_visite(request, pk):
     cloturer_visite.permission_code = "control_visiteur"
 
     try:
-        visite = Visiteur.objects.get(pk=pk)
+        visite = scope_queryset(
+            Visiteur.objects.all(), request.user, 'detenu_visite__prison'
+        ).get(pk=pk)
 
         visite.heure_sortie = timezone.now()
         visite.statut = 'TERMINE'
@@ -1948,7 +2177,10 @@ class IntelligenceDashboardAPI(APIView):
         last_30_days = today - timedelta(days=30)
 
         # --- 1. STATS GLOBALES ---
-        visiteurs_jour = Visiteur.objects.filter(heure_entree__date=today)
+        visiteurs = scope_queryset(
+            Visiteur.objects.all(), request.user, 'detenu_visite__prison'
+        )
+        visiteurs_jour = visiteurs.filter(heure_entree__date=today)
         stats = {
             "totalVisiteursJour": visiteurs_jour.count(),
             "alertesWatchlist": visiteurs_jour.filter(alerte_securite=True).count(),
@@ -1959,14 +2191,14 @@ class IntelligenceDashboardAPI(APIView):
         flux_hebdo = []
         for i in range(6, -1, -1):
             day = today - timedelta(days=i)
-            count = Visiteur.objects.filter(heure_entree__date=day).count()
+            count = visiteurs.filter(heure_entree__date=day).count()
             flux_hebdo.append({
                 "jour": day.strftime('%a'),
                 "visiteurs": count
             })
 
         # --- 3. RÉPARTITION PAR TYPE ---
-        repartition = Visiteur.objects.filter(
+        repartition = visiteurs.filter(
             heure_entree__date__gte=last_30_days
         ).values('type_visiteur').annotate(value=Count('id'))
 
@@ -1981,7 +2213,8 @@ class IntelligenceDashboardAPI(APIView):
         ]
 
         # --- 4. TOP CIBLES ---
-        top_detenus_query = Detenu.objects.annotate(
+        detenus = scope_queryset(Detenu.objects.all(), request.user, 'prison')
+        top_detenus_query = detenus.annotate(
             nb_visites=Count(
                 'visites',
                 filter=Q(visites__heure_entree__date__gte=last_30_days)
@@ -1998,7 +2231,7 @@ class IntelligenceDashboardAPI(APIView):
         ]
 
         # --- 5. MATRICE D'INTELLIGENCE ---
-        dernieres_visites_raw = Visiteur.objects.select_related(
+        dernieres_visites_raw = visiteurs.select_related(
             'detenu_visite'
         ).order_by('-heure_entree')[:15]
 
@@ -2007,18 +2240,18 @@ class IntelligenceDashboardAPI(APIView):
         for v in dernieres_visites_raw:
 
             # Intelligence croisée
-            freq_cible = Visiteur.objects.filter(
+            freq_cible = visiteurs.filter(
                 nom_complet=v.nom_complet,
                 detenu_visite=v.detenu_visite,
                 heure_entree__date__gte=last_30_days
             ).count()
 
-            vol_mois = Visiteur.objects.filter(
+            vol_mois = visiteurs.filter(
                 nom_complet=v.nom_complet,
                 heure_entree__date__gte=last_30_days
             ).count()
 
-            historique_query = Visiteur.objects.filter(
+            historique_query = visiteurs.filter(
                 nom_complet=v.nom_complet
             ).select_related('detenu_visite').order_by('-heure_entree')[:5]
 
@@ -2093,7 +2326,8 @@ class IntelligenceDashboardAPI(APIView):
 
 
 
-class AbsenceViewSet(viewsets.ModelViewSet):
+class AbsenceViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
+    establishment_lookup = 'agent__prison'
 
     permission_classes = [HasDynamicPermission]
 
@@ -2123,7 +2357,7 @@ class AbsenceViewSet(viewsets.ModelViewSet):
         return [HasDynamicPermission()]
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        queryset = self.scope_establishment(super().get_queryset())
 
         agent_id = self.request.query_params.get('agent_id')
         if agent_id:
@@ -2133,7 +2367,8 @@ class AbsenceViewSet(viewsets.ModelViewSet):
     
 
 
-class AgentViewSet(viewsets.ModelViewSet):
+class AgentViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
+    establishment_lookup = 'prison'
 
     permission_classes = [HasDynamicPermission]
 
@@ -2177,7 +2412,7 @@ class AgentViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         """Recherche intelligente par Nom, Matricule ou NNI"""
-        queryset = super().get_queryset()
+        queryset = self.scope_establishment(super().get_queryset())
 
         search = self.request.query_params.get('search', None)
         if search:
@@ -2193,21 +2428,24 @@ class AgentViewSet(viewsets.ModelViewSet):
     # --- ACTION : STATISTIQUES GLOBAL DASHBOARD ---
     @action(detail=False, methods=['get'])
     def statistiques(self, request):
+        agents = self.scope_establishment(Agent.objects.all())
         return Response({
-            'total': Agent.objects.count(),
-            'en_poste': Agent.objects.filter(statut='EN POSTE').count(),
-            'en_conge': Agent.objects.filter(statut='CONGÉ').count(),
-            'alertes': Agent.objects.filter(statut='ALERTE').count(),
-            'officiers_judiciaires': Agent.objects.filter(est_officier_judiciaire=True).count()
+            'total': agents.count(),
+            'en_poste': agents.filter(statut='EN POSTE').count(),
+            'en_conge': agents.filter(statut='CONGÉ').count(),
+            'alertes': agents.filter(statut='ALERTE').count(),
+            'officiers_judiciaires': agents.filter(est_officier_judiciaire=True).count()
         })
 
     # --- ACTION : TAUX DISPONIBILITÉ ---
     @action(detail=False, methods=['get'])
     def taux_disponibilite(self, request):
+        agents = self.scope_establishment(Agent.objects.filter(est_actif=True))
         return Response({
-            'matin': 95,
-            'apres_midi': 82,
-            'nuit': 70
+            'total_agents_actifs': agents.count(),
+            'en_poste': agents.filter(statut='EN POSTE').count(),
+            'en_conge': agents.filter(statut='CONGÉ').count(),
+            'en_mission': agents.filter(statut='MISSION').count(),
         })
 
     # --- ACTION : BIOMÉTRIE ---
@@ -2250,78 +2488,131 @@ class AgentViewSet(viewsets.ModelViewSet):
             'photo_url': agent.photo.url if agent.photo else None,
             'is_officier': agent.est_officier_judiciaire
         })
-from rest_framework import viewsets, status
-from rest_framework.decorators import action
-from rest_framework.response import Response
-from datetime import datetime, time
 
-from .models import Pointage, Agent
-from .serializers import PointageSerializer
-
-
-class PointageViewSet(viewsets.ModelViewSet):
+class PointageViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
+    establishment_lookup = 'agent__prison'
     queryset = Pointage.objects.all().order_by('-date_jour', '-heure_arrivee')
     serializer_class = PointageSerializer
+    permission_classes = [IsAuthenticated]
+
+    @action(detail=False, methods=['get'])
+    def statistiques_du_jour(self, request):
+        today = timezone.localdate()
+        active_agents = scope_queryset(
+            Agent.objects.filter(est_actif=True), request.user, 'prison'
+        )
+        pointages = self.scope_establishment(
+            Pointage.objects.filter(date_jour=today, agent__est_actif=True)
+        )
+        presents = pointages.filter(statut='PRÉSENT').count()
+        retards = pointages.filter(statut='RETARD').count()
+        pointes = pointages.values('agent_id').distinct().count()
+
+        return Response({
+            'presents': presents,
+            'retards': retards,
+            'absents': max(active_agents.count() - pointes, 0),
+        })
 
     @action(detail=False, methods=['post'])
     def scanner(self, request):
         """
-        Scan SIMPLE : Matricule uniquement
-        Attends : { 'matricule': 'AP-2026' }
+        Scan combiné : Matricule + Reconnaissance Faciale
+        Attends : { 'matricule': 'AP-2026', 'image': [Fichier Image] }
         """
-
         matricule = request.data.get('matricule')
+        image_file = request.FILES.get('image')
 
-        if not matricule:
-            return Response(
-                {"error": "Matricule requis"},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+        if not matricule or not image_file:
+            return Response({"error": "Matricule et image requis"}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            # 🔍 1. Trouver l'agent
-            agent = Agent.objects.get(matricule=matricule, est_actif=True)
+            # 1. Trouver l'agent
+            agent = scope_queryset(
+                Agent.objects.filter(est_actif=True), request.user, 'prison'
+            ).get(matricule=matricule)
 
-            now = datetime.now()
-            date_du_jour = now.date()
+            if not agent.photo:
+                return Response({"error": "Aucune photo de référence pour cet agent. Enrôlement requis."}, status=status.HTTP_400_BAD_REQUEST)
 
-            # 🚫 2. Vérifier doublon
-            if Pointage.objects.filter(agent=agent, date_jour=date_du_jour).exists():
-                return Response(
-                    {"message": f"Bonjour {agent.nom}, vous avez déjà pointé."},
-                    status=status.HTTP_200_OK
+            # 2. Charger l'image de référence (stockée en base)
+            reference_image = face_recognition.load_image_file(agent.photo.path)
+            ref_encodings = face_recognition.face_encodings(reference_image)
+
+            if not ref_encodings:
+                return Response({"error": "Impossible de lire le visage de référence."}, status=status.HTTP_400_BAD_REQUEST)
+
+            ref_encoding = ref_encodings[0]
+
+            # 3. Charger l'image reçue (caméra)
+            camera_image = face_recognition.load_image_file(image_file)
+            camera_encodings = face_recognition.face_encodings(camera_image)
+
+            if not camera_encodings:
+                return Response({"error": "Aucun visage détecté sur la photo."}, status=status.HTTP_400_BAD_REQUEST)
+
+            camera_encoding = camera_encodings[0]
+
+            # 4. Comparaison (Tolérance 0.6 par défaut, plus bas c'est plus strict)
+            results = face_recognition.compare_faces([ref_encoding], camera_encoding, tolerance=0.5)
+
+            if results[0]:
+                # --- LOGIQUE DE POINTAGE SI MATCH ---
+                now = timezone.localtime()
+                date_du_jour = now.date()
+
+                # Vérifier doublon
+                if self.get_queryset().filter(
+                    agent=agent, date_jour=date_du_jour
+                ).exists():
+                    return Response({"message": f"Bonjour {agent.nom}, vous avez déjà pointé."}, status=status.HTTP_200_OK)
+
+                # Calcul retard
+                HEURE_LIMITE = time(7, 30)
+                heure_arrivee = now.time().replace(tzinfo=None)
+                statut_p = "PRÉSENT" if heure_arrivee <= HEURE_LIMITE else "RETARD"
+
+                nouveau_pointage = Pointage.objects.create(
+                    agent=agent,
+                    heure_arrivee=heure_arrivee,
+                    statut=statut_p,
+                    methode="FACIALE"
                 )
 
-            # ⏱️ 3. Calcul du statut (présent / retard)
-            HEURE_LIMITE = time(7, 30)
-            statut_p = "PRÉSENT" if now.time() <= HEURE_LIMITE else "RETARD"
+                return Response({
+                    "status": "success",
+                    "agent": f"{agent.nom} {agent.postnom}",
+                    "heure": now.time().strftime("%H:%M"),
+                    "statut": statut_p
+                }, status=status.HTTP_201_CREATED)
 
-            # 📝 4. Enregistrement du pointage
-            nouveau_pointage = Pointage.objects.create(
-                agent=agent,
-                heure_arrivee=now.time(),
-                statut=statut_p,
-                methode="MANUEL"  # ou "MATRICULE"
-            )
-
-            return Response({
-                "status": "success",
-                "agent": f"{agent.nom} {agent.postnom}",
-                "heure": now.time().strftime("%H:%M"),
-                "statut": statut_p
-            }, status=status.HTTP_201_CREATED)
+            else:
+                return Response({"error": "Échec de reconnaissance : le visage ne correspond pas au matricule."}, status=status.HTTP_401_UNAUTHORIZED)
 
         except Agent.DoesNotExist:
-            return Response(
-                {"error": "Agent non reconnu ou inactif"},
-                status=status.HTTP_404_NOT_FOUND
-            )
-
+            return Response({"error": "Agent non reconnu ou inactif"}, status=status.HTTP_404_NOT_FOUND)
         except Exception as e:
-            return Response(
-                {"error": f"Erreur technique: {str(e)}"},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
+            return Response({"error": f"Erreur technique: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -2337,8 +2628,8 @@ class ArticleListCreateAPIView(APIView):
 
     # 🔐 Permissions par méthode HTTP (PAS action)
     permission_map = {
-        'GET': 'view_article',
-        'POST': 'add_article',
+        'GET': 'manage_stock',
+        'POST': 'manage_stock',
     }
 
     def get_permissions(self):
@@ -2357,7 +2648,11 @@ class ArticleListCreateAPIView(APIView):
         return permissions
 
     def get(self, request):
-        articles = Article.objects.filter(est_archive=False).order_by('-derniere_mise_a_jour')
+        articles = scope_queryset(
+            Article.objects.filter(est_archive=False),
+            request.user,
+            'prison',
+        ).order_by('-derniere_mise_a_jour')
         serializer = ArticleSerializer(articles, many=True)
         return Response(serializer.data)
 
@@ -2365,7 +2660,11 @@ class ArticleListCreateAPIView(APIView):
         serializer = ArticleSerializer(data=request.data)
 
         if serializer.is_valid():
-            serializer.save()
+            prison_id = resolve_write_establishment_id(
+                request.user,
+                request.data.get("prison"),
+            )
+            serializer.save(prison_id=prison_id)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
 
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
@@ -2378,11 +2677,14 @@ class ArticleDetailAPIView(APIView):
 
     permission_classes = [IsAuthenticated, HasDynamicPermission]
 
+    def get_permissions(self):
+        self.permission_code = "manage_stock"
+        return [permission() for permission in self.permission_classes]
+
     def get_object(self, pk):
-        try:
-            return Article.objects.get(pk=pk)
-        except Article.DoesNotExist:
-            return None
+        return scope_queryset(
+            Article.objects.all(), self.request.user, 'prison'
+        ).filter(pk=pk).first()
 
     def put(self, request, pk):
         article = self.get_object(pk)
@@ -2438,14 +2740,22 @@ class CorbeilleAPIView(APIView):
 
     permission_classes = [IsAuthenticated, HasDynamicPermission]
 
+    def get_permissions(self):
+        self.permission_code = "manage_stock"
+        return [permission() for permission in self.permission_classes]
+
     def get(self, request):
-        articles = Article.objects.filter(est_archive=True)
+        articles = scope_queryset(
+            Article.objects.filter(est_archive=True), request.user, 'prison'
+        )
         serializer = ArticleSerializer(articles, many=True)
         return Response(serializer.data)
 
     def post(self, request, pk):
         try:
-            article = Article.objects.get(pk=pk, est_archive=True)
+            article = scope_queryset(
+                Article.objects.filter(est_archive=True), request.user, 'prison'
+            ).get(pk=pk)
             article.est_archive = False
             article.save()
 
@@ -2459,7 +2769,9 @@ class CorbeilleAPIView(APIView):
 
     def delete(self, request, pk):
         try:
-            article = Article.objects.get(pk=pk, est_archive=True)
+            article = scope_queryset(
+                Article.objects.filter(est_archive=True), request.user, 'prison'
+            ).get(pk=pk)
             article.delete()
 
             return Response(
@@ -2482,23 +2794,29 @@ class MouvementStockAPIView(APIView):
     
     """
     permission_classes = [IsAuthenticated, HasDynamicPermission]
+    permission_code = "manage_stock"
+
     def post(self, request):
-        # Récupération des données envoyées par React
         article_id = request.data.get('article_id')
-        type_mouvement = request.data.get('type_mouvement') # ENTRÉE ou SORTIE
-        quantite_mvt = int(request.data.get('quantite', 0))
-        motif = request.data.get('motif', 'Non spécifié')
-        
-        # Validations de base
-        if not all([article_id, type_mouvement, quantite_mvt > 0]):
+        type_mouvement = request.data.get('type_mouvement')
+        motif = str(request.data.get('motif', '')).strip()
+        try:
+            quantite_mvt = int(request.data.get('quantite', 0))
+        except (TypeError, ValueError):
+            quantite_mvt = 0
+
+        if not article_id or type_mouvement not in {'ENTRÉE', 'SORTIE'} or quantite_mvt <= 0 or not motif:
             return Response({"error": "Données invalides ou quantité manquante."}, status=status.HTTP_400_BAD_REQUEST)
+        if len(motif) > 255:
+            return Response({"error": "Le motif ne peut pas dépasser 255 caractères."}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            # transaction.atomic() garantit que si une erreur survient, RIEN n'est sauvegardé.
             with transaction.atomic():
-                # select_for_update() verrouille la ligne de l'article jusqu'à la fin de la transaction
-                # Cela empêche les conflits si 2 personnes valident en même temps
-                article = Article.objects.select_for_update().get(id=article_id)
+                article = scope_queryset(
+                    Article.objects.select_for_update().filter(est_archive=False),
+                    request.user,
+                    'prison',
+                ).get(id=article_id)
 
                 if type_mouvement == "SORTIE":
                     if article.quantite < quantite_mvt:
@@ -2506,43 +2824,34 @@ class MouvementStockAPIView(APIView):
                             "error": f"Stock insuffisant ! Il ne reste que {article.quantite} {article.unite}."
                         }, status=status.HTTP_400_BAD_REQUEST)
                     article.quantite -= quantite_mvt
-                
-                elif type_mouvement == "ENTRÉE":
-                    article.quantite += quantite_mvt
-                
                 else:
-                    return Response({"error": "Type de mouvement inconnu."}, status=status.HTTP_400_BAD_REQUEST)
+                    article.quantite += quantite_mvt
 
-                # Sauvegarder le nouveau solde de l'article
                 article.save()
-
-                # Créer la trace du mouvement (Historique)
                 mouvement = MouvementStock.objects.create(
                     article=article,
                     type_mouvement=type_mouvement,
                     quantite=quantite_mvt,
                     motif=motif,
-                    # operateur=request.user if request.user.is_authenticated else None
+                    operateur=request.user.get_full_name() or request.user.get_username(),
                 )
 
-                # Retourner les données formatées pour le ticket (OfficialReceipt) dans React
                 return Response({
                     "message": "Mouvement validé avec succès",
-                    "transaction_id": f"MVT-{mouvement.id}-{mouvement.date_mouvement.strftime('%y%m%d')}",
+                    "transaction_id": f"MVT-{mouvement.id}-{timezone.now().strftime('%y%m%d')}",
                     "nouveau_solde": article.quantite,
                     "type": type_mouvement
                 }, status=status.HTTP_201_CREATED)
 
         except Article.DoesNotExist:
             return Response({"error": "L'article sélectionné n'existe pas."}, status=status.HTTP_404_NOT_FOUND)
-        except Exception as e:
-            return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
     
 
 
 
 
-class AbsenceViewSet(viewsets.ModelViewSet):
+class AbsenceViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
+    establishment_lookup = 'agent__prison'
     queryset = Absence.objects.all().order_by('-date_demande')
     serializer_class = AbsenceSerializer
 
@@ -2561,12 +2870,16 @@ class AbsenceViewSet(viewsets.ModelViewSet):
 
     def get_permissions(self):
         perms = self.permission_map.get(self.action, [])
-        base = [IsAuthenticated]
 
         if not perms:
-            return [p() for p in base]
+            self.permission_code = "view_absence"
+        else:
+            self.permission_code = perms[0]
 
-        return [p() for p in base] + [HasDynamicPermission(perms)]
+        return [IsAuthenticated(), HasDynamicPermission()]
+
+    def get_queryset(self):
+        return self.scope_establishment(super().get_queryset())
 
     @action(detail=True, methods=['patch'])
     def changer_statut(self, request, pk=None):
@@ -2590,7 +2903,8 @@ class AbsenceViewSet(viewsets.ModelViewSet):
 
 from django.utils import timezone
 
-class PlanningViewSet(viewsets.ModelViewSet):
+class PlanningViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
+    establishment_lookup = 'agent__prison'
     queryset = Planning.objects.all().order_by('-date')
     serializer_class = PlanningSerializer
 
@@ -2609,12 +2923,13 @@ class PlanningViewSet(viewsets.ModelViewSet):
 
     def get_permissions(self):
         perms = self.permission_map.get(self.action, [])
-        base = [IsAuthenticated]
 
         if not perms:
-            return [p() for p in base]
+            self.permission_code = "view_planning"
+        else:
+            self.permission_code = perms[0]
 
-        return [p() for p in base] + [HasDynamicPermission(perms)]
+        return [IsAuthenticated(), HasDynamicPermission()]
 
     @action(detail=False, methods=['get'])
     def statistiques_shifts(self, request):
@@ -2623,8 +2938,9 @@ class PlanningViewSet(viewsets.ModelViewSet):
         stats = {}
 
         for shift in shifts:
-            total_attendus = Planning.objects.filter(date=today, vacation=shift).count()
-            presents = Planning.objects.filter(date=today, vacation=shift, est_present=True).count()
+            scoped_plannings = self.scope_establishment(Planning.objects.filter(date=today))
+            total_attendus = scoped_plannings.filter(vacation=shift).count()
+            presents = scoped_plannings.filter(vacation=shift, est_present=True).count()
 
             taux = int((presents / total_attendus) * 100) if total_attendus > 0 else 0
 
@@ -2638,7 +2954,8 @@ class PlanningViewSet(viewsets.ModelViewSet):
 
 
 
-class ActiviteJournaliereViewSet(viewsets.ModelViewSet):
+class ActiviteJournaliereViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
+    establishment_lookup = 'prison'
     queryset = ActiviteJournaliere.objects.all().order_by('heure_debut')
     serializer_class = ActiviteJournaliereSerializer
 
@@ -2655,15 +2972,43 @@ class ActiviteJournaliereViewSet(viewsets.ModelViewSet):
 
         'destroy': 'delete_activite',
         'basculer_statut': 'change_activite',
+        'corbeille': 'view_activite',
+        'restaurer': 'change_activite',
     }
 
     def get_permissions(self):
         self.permission_code = self.permission_map.get(self.action)
         return [permission() for permission in self.permission_classes]
 
+    def get_queryset(self):
+        queryset = self.scope_establishment(
+            ActiviteJournaliere.objects.all().order_by('heure_debut')
+        )
+        if self.action in {'corbeille', 'restaurer'}:
+            return queryset.filter(is_deleted=True)
+        return queryset.filter(is_deleted=False)
+
+    def destroy(self, request, *args, **kwargs):
+        activite = self.get_object()
+        activite.is_deleted = True
+        activite.save()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=False, methods=['get'])
+    def corbeille(self, request):
+        serializer = self.get_serializer(self.get_queryset(), many=True)
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['post'])
+    def restaurer(self, request, pk=None):
+        activite = self.get_object()
+        activite.is_deleted = False
+        activite.save()
+        return Response(self.get_serializer(activite).data)
+
     @action(detail=False, methods=['get'], url_path='actuelles')
     def activites_en_cours(self, request):
-        activites = self.queryset.filter(est_actuelle=True)
+        activites = self.get_queryset().filter(est_actuelle=True)
         serializer = self.get_serializer(activites, many=True)
         return Response(serializer.data)
 
@@ -2678,7 +3023,8 @@ class ActiviteJournaliereViewSet(viewsets.ModelViewSet):
         })
 
 
-class RationAlimentaireViewSet(viewsets.ModelViewSet):
+class RationAlimentaireViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
+    establishment_lookup = 'prison'
     queryset = RationAlimentaire.objects.all().order_by('-date')
     serializer_class = RationAlimentaireSerializer
 
@@ -2694,21 +3040,50 @@ class RationAlimentaireViewSet(viewsets.ModelViewSet):
         'partial_update': 'change_ration',
 
         'destroy': 'delete_ration',
+        'corbeille': 'view_ration',
+        'restaurer': 'change_ration',
     }
 
     def get_permissions(self):
         self.permission_code = self.permission_map.get(self.action)
         return [permission() for permission in self.permission_classes]
 
+    def get_queryset(self):
+        queryset = self.scope_establishment(
+            RationAlimentaire.objects.all().order_by('-date')
+        )
+        if self.action in {'corbeille', 'restaurer'}:
+            return queryset.filter(is_deleted=True)
+        return queryset.filter(is_deleted=False)
+
+    def destroy(self, request, *args, **kwargs):
+        ration = self.get_object()
+        ration.is_deleted = True
+        ration.save()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=False, methods=['get'])
+    def corbeille(self, request):
+        serializer = self.get_serializer(self.get_queryset(), many=True)
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['post'])
+    def restaurer(self, request, pk=None):
+        ration = self.get_object()
+        ration.is_deleted = False
+        ration.save()
+        return Response(self.get_serializer(ration).data)
+
     @action(detail=False, methods=['get'], url_path='bilan-du-jour')
     def bilan_jour(self, request):
-        aujourdhui = timezone.now().date()
-        rations = self.queryset.filter(date=aujourdhui)
+        aujourdhui = timezone.localdate()
+        rations = self.get_queryset().filter(date=aujourdhui)
         serializer = self.get_serializer(rations, many=True)
         return Response(serializer.data)
 
 
-class CorveeViewSet(viewsets.ModelViewSet):
+class CorveeViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
+    establishment_lookup = 'prison'
     queryset = Corvee.objects.all().order_by('-id')
     serializer_class = CorveeSerializer
 
@@ -2724,6 +3099,8 @@ class CorveeViewSet(viewsets.ModelViewSet):
         'partial_update': 'change_corvee',
 
         'destroy': 'delete_corvee',
+        'corbeille': 'view_corvee',
+        'restaurer': 'change_corvee',
 
         'marquer_termine': 'change_corvee',
         'incident': 'change_corvee',
@@ -2732,6 +3109,30 @@ class CorveeViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         self.permission_code = self.permission_map.get(self.action)
         return [permission() for permission in self.permission_classes]
+
+    def get_queryset(self):
+        queryset = self.scope_establishment(Corvee.objects.all().order_by('-id'))
+        if self.action in {'corbeille', 'restaurer'}:
+            return queryset.filter(is_deleted=True)
+        return queryset.filter(is_deleted=False)
+
+    def destroy(self, request, *args, **kwargs):
+        corvee = self.get_object()
+        corvee.is_deleted = True
+        corvee.save()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=False, methods=['get'])
+    def corbeille(self, request):
+        serializer = self.get_serializer(self.get_queryset(), many=True)
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['post'])
+    def restaurer(self, request, pk=None):
+        corvee = self.get_object()
+        corvee.is_deleted = False
+        corvee.save()
+        return Response(self.get_serializer(corvee).data)
 
     @action(detail=True, methods=['post'], url_path='terminer')
     def marquer_termine(self, request, pk=None):
@@ -2752,7 +3153,7 @@ class CorveeViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'], url_path='en-cours')
     def corvees_actives(self, request):
-        actives = self.queryset.filter(statut="EN_COURS")
+        actives = self.get_queryset().filter(statut="EN_COURS")
         serializer = self.get_serializer(actives, many=True)
         return Response(serializer.data)
 
@@ -2761,7 +3162,8 @@ from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-class DecesViewSet(viewsets.ModelViewSet):
+class DecesViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
+    establishment_lookup = 'detenu__prison'
     serializer_class = DecesSerializer
     permission_classes = [HasDynamicPermission]
     
@@ -2782,14 +3184,19 @@ class DecesViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         # On sépare proprement les actifs de la corbeille
         if self.action in ['list_corbeille', 'restaurer', 'supprimer_definitivement']:
-            return Deces.objects.filter(is_deleted=True).select_related('detenu')
-        return Deces.objects.filter(is_deleted=False).select_related('detenu')
+            return self.scope_establishment(
+                Deces.objects.filter(is_deleted=True).select_related('detenu')
+            )
+        return self.scope_establishment(
+            Deces.objects.filter(is_deleted=False).select_related('detenu')
+        )
 
     def get_permission_code(self):
         """Utilisé par ton middleware pour savoir quoi vérifier"""
         return self.permission_map.get(self.action, "view_deces")
 
     def perform_create(self, serializer):
+        self._validate_write_scope(serializer)
         serializer.save(declare_par=self.request.user)
 
     # --- ACTIONS DE STATUT ---
@@ -2848,32 +3255,72 @@ class DecesViewSet(viewsets.ModelViewSet):
 
 
 from rest_framework import viewsets, filters
-from rest_framework.permissions import IsAdminUser
+from rest_framework.permissions import BasePermission
+from rest_framework.decorators import action
 from django_filters.rest_framework import DjangoFilterBackend
 from .models import TraceurAudit
 from .serializers import TraceurAuditSerializer
 
 
-class TraceurAuditViewSet(viewsets.ReadOnlyModelViewSet):
+class CanInspectAudit(BasePermission):
+    def has_permission(self, request, view):
+        user = request.user
+        return bool(
+            user
+            and user.is_authenticated
+            and (
+                user.is_staff
+                or getattr(user, "role", "") in {"ADMIN", "INSPECTEUR"}
+            )
+        )
+
+
+class TraceurAuditViewSet(EstablishmentScopeMixin, viewsets.ReadOnlyModelViewSet):
+    establishment_lookup = 'etablissement_penitentiaire'
     """
     GOUVERNEMENT RDC - HAUTE SÉCURITÉ
     Module d'Audit : LECTURE SEULE STRICTE. 
     Aucune modification ou suppression n'est autorisée sur cette route.
     """
-    queryset = TraceurAudit.objects.select_related('utilisateur', 'content_type').all().order_by('-date_action')
+    queryset = TraceurAudit.objects.select_related(
+        'utilisateur', 'content_type', 'etablissement_penitentiaire'
+    ).all().order_by('-date_action')
     serializer_class = TraceurAuditSerializer
     
-    # Sécurité : Seuls les administrateurs/inspecteurs peuvent consulter les logs
-    permission_classes = [IsAdminUser] 
+    permission_classes = [CanInspectAudit]
     
     # Configuration des filtres d'investigation
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     
     # Filtrage exact (ex: voir toutes les actions sur "Deces" ou par "agent X")
-    filterset_fields = ['type_action', 'table_concernee', 'utilisateur']
+    filterset_fields = [
+        'type_action', 'table_concernee', 'utilisateur',
+        'role_utilisateur', 'module', 'etablissement_penitentiaire',
+        'statut_succes_echec',
+    ]
     
     # Recherche textuelle (ex: chercher une adresse IP spécifique ou un UUID d'objet)
-    search_fields = ['object_id', 'adresse_ip', 'utilisateur__username']
+    search_fields = [
+        'object_id', 'entite_id', 'entite_cible', 'module', 'adresse_ip',
+        'utilisateur__username', 'matricule_agent',
+    ]
     
     # Tri (par défaut du plus récent au plus ancien, déjà défini dans le queryset)
     ordering_fields = ['date_action']
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        date_debut = self.request.query_params.get("date_debut")
+        date_fin = self.request.query_params.get("date_fin")
+        if date_debut:
+            queryset = queryset.filter(date_action__date__gte=date_debut)
+        if date_fin:
+            queryset = queryset.filter(date_action__date__lte=date_fin)
+        return queryset
+
+    @action(detail=False, methods=["get"], url_path="verify-chain")
+    def verify_chain(self, request):
+        return Response({
+            "valid": TraceurAudit.verify_hash_chain(),
+            "entries": TraceurAudit.objects.count(),
+        })

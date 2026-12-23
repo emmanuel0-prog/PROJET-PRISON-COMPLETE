@@ -1,3 +1,150 @@
 from django.test import TestCase
+from django.contrib.auth import get_user_model
+from django.urls import reverse
+from rest_framework.test import APIRequestFactory, force_authenticate
+from rest_framework.test import APIClient
+from unittest.mock import patch
 
-# Create your tests here.
+from .models import MenuItem, MenuItemRole, MenuSection
+from .views import UserMenuView
+from core.models import Prison, Province, Ville
+
+
+class MenuSeedIdempotencyTests(TestCase):
+    def test_running_menu_seed_twice_does_not_duplicate_entries(self):
+        from seed_menu import seed_menu
+
+        seed_menu()
+        first_counts = (
+            MenuSection.objects.count(),
+            MenuItem.objects.count(),
+            MenuItemRole.objects.count(),
+        )
+
+        seed_menu()
+
+        self.assertEqual(
+            (
+                MenuSection.objects.count(),
+                MenuItem.objects.count(),
+                MenuItemRole.objects.count(),
+            ),
+            first_counts,
+        )
+
+
+class LoginAuthenticationTests(TestCase):
+    def test_login_preserves_leading_and_trailing_password_spaces(self):
+        user = get_user_model().objects.create_user(
+            username="login-space-password",
+            password=" correct horse ",
+        )
+
+        with patch("users.views.log_auth_event"):
+            response = APIClient().post(
+                reverse("login"),
+                {"username": user.username, "password": " correct horse "},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("access", response.data)
+
+
+class UserMenuRoleFilteringTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(
+            username="menu-greffier",
+            password="test-password",
+            role="GREFFIER",
+        )
+        section = MenuSection.objects.create(title="Test", order=1)
+        allowed_item = MenuItem.objects.create(
+            section=section,
+            title="Liste des détenus",
+            path="/detenus/liste",
+            icon="PeopleAltOutlined",
+        )
+        blocked_item = MenuItem.objects.create(
+            section=section,
+            title="Utilisateurs",
+            path="/users",
+            icon="PersonOutlined",
+        )
+        MenuItemRole.objects.create(menu_item=allowed_item, role="GREFFIER")
+        MenuItemRole.objects.create(menu_item=blocked_item, role="GREFFIER")
+
+    def test_menu_excludes_directly_assigned_routes_outside_role_scope(self):
+        request = APIRequestFactory().get("/api/menu/")
+        force_authenticate(request, user=self.user)
+
+        response = UserMenuView.as_view()(request)
+
+        self.assertEqual(response.status_code, 200)
+        paths = [
+            item["path"]
+            for section in response.data
+            for item in section["items"]
+        ]
+        self.assertEqual(paths, ["/detenus/liste"])
+
+    def test_minister_role_has_only_strategic_interfaces(self):
+        self.assertTrue(UserMenuView.role_can_access_path("MINISTRE", "/dashministre"))
+        self.assertFalse(UserMenuView.role_can_access_path("MINISTRE", "/detenus/liste"))
+
+
+class UserEstablishmentAssignmentTests(TestCase):
+    def setUp(self):
+        self.admin = get_user_model().objects.create_user(
+            username="admin-affectation",
+            password="test-password",
+            role="ADMIN",
+        )
+        self.province = Province.objects.create(nom="Province utilisateurs")
+        self.ville = Ville.objects.create(
+            nom="Ville utilisateurs",
+            province=self.province,
+        )
+        self.prison = Prison.objects.create(
+            nom="Établissement utilisateurs",
+            code="USER-001",
+            adresse="Adresse de test",
+            ville=self.ville,
+            capacite=100,
+            directeur="Directeur",
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(self.admin)
+
+    def test_local_user_creation_requires_and_stores_an_establishment(self):
+        without_site = self.client.post(
+            reverse("create-user"),
+            {
+                "username": "agent-sans-site",
+                "email": "agent@example.test",
+                "password": "test-password",
+                "role": "AGENT",
+            },
+            format="json",
+        )
+        self.assertEqual(without_site.status_code, 400)
+
+        with patch("users.views.send_mail"):
+            response = self.client.post(
+                reverse("create-user"),
+                {
+                    "username": "agent-local",
+                    "email": "agent-local@example.test",
+                    "password": "test-password",
+                    "role": "AGENT",
+                    "etablissement_id": self.prison.pk,
+                },
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 201)
+        agent = get_user_model().objects.get(username="agent-local")
+        self.assertEqual(
+            agent.affectation_penitentiaire.etablissement_id,
+            self.prison.pk,
+        )

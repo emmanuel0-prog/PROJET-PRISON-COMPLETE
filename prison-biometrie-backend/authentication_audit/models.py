@@ -15,6 +15,7 @@ class AuthAuditLog(models.Model):
         # 🔥 NOUVEAUX
         ("ACCOUNT_LOCKED", "IP bloquée"),
         ("SUSPICIOUS_LOGIN", "Connexion suspecte"),
+        ("LOGOUT", "Déconnexion"),
     )
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)

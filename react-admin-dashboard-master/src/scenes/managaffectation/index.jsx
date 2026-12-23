@@ -276,7 +276,7 @@ const GestionAffectations = () => {
               <TableRow key={aff.id} sx={{ "&:hover": { bgcolor: alpha(RDC_BLUE, 0.05) }, transition: "0.2s" }}>
                 <TableCell>
                   <Typography fontWeight={800} sx={{ color: textColor }}>{aff.detenu_nom}</Typography>
-                  <Typography variant="caption" sx={{ color: textMuted, fontFamily: "monospace" }}>ID: #{String(aff.detenu).padStart(5, '0')}</Typography>
+                  <Typography variant="caption" sx={{ color: textMuted, fontFamily: "monospace" }}>Matricule : {aff.detenu_matricule || "—"}</Typography>
                 </TableCell>
                 <TableCell>
                   <Chip label={`${aff.cellule_numero} - ${aff.pavillon_nom || 'Zone'}`} sx={{ borderRadius: 1, fontWeight: 800, bgcolor: alpha(RDC_YELLOW, 0.1), border: `1px solid ${RDC_YELLOW}`, color: isDark ? RDC_YELLOW : "#B59A00" }} />

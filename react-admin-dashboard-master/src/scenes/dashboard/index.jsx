@@ -8,13 +8,13 @@ import {
   Tooltip
 } from "@mui/material";
 import {
-  Header,
   StatBox,
   LineChart,
   ProgressCircle,
   BarChart,
   GeographyChart,
 } from "../../components";
+import { GouvPage } from "../../components";
 import {
   DownloadOutlined,
   PeopleAltOutlined,
@@ -35,32 +35,19 @@ function Dashboard() {
   const isXsDevices = useMediaQuery("(max-width: 436px)");
 
   return (
-    <Box m="20px">
-      {/* HEADER NATIONAL */}
-      <Box display="flex" justifyContent="space-between" alignItems="center">
-        <Header
-          title="SYSTÈME NATIONAL D'ÉCROU"
-          subtitle="Tableau de bord de pilotage - République Démocratique du Congo"
-        />
-        {!isXsDevices && (
-          <Button
-            variant="contained"
-            sx={{
-              bgcolor: colors.blueAccent[700],
-              color: "#fcfcfc",
-              fontSize: "14px",
-              fontWeight: "bold",
-              p: "10px 20px",
-              borderRadius: "0px", // Style brutaliste pour administration
-              border: `1px solid ${colors.gray[100]}`,
-            }}
-            startIcon={<DownloadOutlined />}
-          >
-            RAPPORT NATIONAL (PDF)
+    <GouvPage
+      eyebrow="Pilotage national"
+      title="Système national d’écrou"
+      subtitle="Tableau de bord stratégique · République démocratique du Congo"
+      icon={<PeopleAltOutlined />}
+      actions={
+        !isXsDevices && (
+          <Button startIcon={<DownloadOutlined />} variant="contained">
+            Rapport national PDF
           </Button>
-        )}
-      </Box>
-
+        )
+      }
+    >
       {/* GRILLE DES INDICATEURS CLÉS */}
       <Box
         display="grid"
@@ -209,7 +196,7 @@ function Dashboard() {
           </Box>
         </Box>
       </Box>
-    </Box>
+    </GouvPage>
   );
 }
 

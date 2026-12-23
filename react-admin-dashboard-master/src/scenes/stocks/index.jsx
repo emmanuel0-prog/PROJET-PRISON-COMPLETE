@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from "react";
-import axios from "axios";
+import api from "../../api";
 import {
   Box, Typography, alpha, Button, Grid, Stack, Paper,
   IconButton, Chip, Modal, Fade,
@@ -50,8 +50,8 @@ const GestionStocks = () => {
     setLoading(true);
     try {
       const [resArt, resTrash] = await Promise.all([
-        axios.get("http://localhost:8000/api/stocks/articles/"),
-        axios.get("http://localhost:8000/api/stocks/corbeille/")
+        api.get("stocks/articles/"),
+        api.get("stocks/corbeille/")
       ]);
       setArticles(resArt.data);
       setTrash(resTrash.data);
@@ -84,11 +84,11 @@ const GestionStocks = () => {
     try {
       if (openModal.data?.id) {
         // Mode ÉDITION
-        await axios.put(`http://localhost:8000/api/stocks/articles/${openModal.data.id}/`, data);
+        await api.put(`stocks/articles/${openModal.data.id}/`, data);
         showToast("Fiche ressource mise à jour avec succès");
       } else {
         // Mode CRÉATION
-        await axios.post("http://localhost:8000/api/stocks/articles/", data);
+        await api.post("stocks/articles/", data);
         showToast("Nouvelle ressource enregistrée dans le patrimoine national");
       }
       setOpenModal({ type: null, data: null });
@@ -165,10 +165,10 @@ const exportPDF = () => {
 
   const handleAction = async (action, id, payload = {}) => {
     try {
-      if (action === "DELETE") await axios.delete(`http://localhost:8000/api/stocks/articles/${id}/`);
-      if (action === "RESTORE") await axios.post(`http://localhost:8000/api/stocks/corbeille/${id}/`);
-      if (action === "PERMANENT_DELETE") await axios.delete(`http://localhost:8000/api/stocks/corbeille/${id}/`);
-      if (action === "MOVEMENT") await axios.post("http://localhost:8000/api/stocks/mouvement/", payload);
+      if (action === "DELETE") await api.delete(`stocks/articles/${id}/`);
+      if (action === "RESTORE") await api.post(`stocks/corbeille/${id}/`);
+      if (action === "PERMANENT_DELETE") await api.delete(`stocks/corbeille/${id}/`);
+      if (action === "MOVEMENT") await api.post("stocks/mouvement/", payload);
       
       showToast("Autorisation accordée : Opération terminée avec succès");
       loadData();

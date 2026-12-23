@@ -220,7 +220,7 @@ const SuiviMedical = () => {
     }
   };
   const filteredRows = rows.filter(row => 
-  row.nom?.toLowerCase().includes(searchTerm.toLowerCase())
+  (row.nom_complet || `${row.nom || ""} ${row.postnom || ""} ${row.prenom || ""}`).toLowerCase().includes(searchTerm.toLowerCase())
    );
   const generateDailyReport = () => {
     const doc = new jsPDF();
@@ -267,7 +267,7 @@ const SuiviMedical = () => {
       </Box>
     );
   }},
-  { field: "nom", headerName: "IDENTITÉ DÉTENU", flex: 1.5, renderCell: (p) => (
+  { field: "nom_complet", headerName: "IDENTITÉ DÉTENU", flex: 1.5, renderCell: (p) => (
     <Stack direction="row" spacing={2} alignItems="center">
       <Avatar sx={{ 
         width: 32, height: 32, fontSize: "0.8rem", fontWeight: 900, borderRadius: 0,
@@ -278,8 +278,8 @@ const SuiviMedical = () => {
         {p.value?.substring(0, 2).toUpperCase()}
       </Avatar>
       <Box>
-        <Typography variant="body2" fontWeight={900}>{p.value}</Typography>
-        <Typography variant="caption" sx={{ opacity: 0.6 }}>{p.row.cellule || "NON CLASSÉ"}</Typography>
+        <Typography variant="body2" fontWeight={900}>{p.value || `${p.row.nom || ""} ${p.row.postnom || ""} ${p.row.prenom || ""}`}</Typography>
+        <Typography variant="caption" sx={{ opacity: 0.6 }}>Matricule {p.row.matricule || "—"} · {p.row.cellule || "NON CLASSÉ"}</Typography>
       </Box>
     </Stack>
   )},

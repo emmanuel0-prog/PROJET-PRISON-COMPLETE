@@ -5,6 +5,7 @@ import json
 import uuid
 import datetime
 import threading
+import hashlib
 
 # ================================
 # DJANGO CORE
@@ -23,6 +24,11 @@ from users.models import User
 from django.db import models
 from django.conf import settings
 from django.utils import timezone
+import json
+from datetime import timedelta
+from django.db import models
+from django.utils import timezone
+from django.conf import settings
 
 User = settings.AUTH_USER_MODEL
 
@@ -42,22 +48,11 @@ from django.contrib.contenttypes.fields import GenericForeignKey
 # ================================
 # IMPORT LOCAL
 # ================================
-from .middleware import _thread_locals
-
-# --- UTILITAIRE POUR RÉCUPÉRER L'UTILISATEUR COURANT ---
-_thread_locals = threading.local()
-
-def get_current_user():
-    user = getattr(_thread_locals, 'user', None)
-    return user if user and user.is_authenticated else None
-
-
-def get_current_ip():
-    return getattr(_thread_locals, 'ip', None)
-
-# --- MIXIN D'AUDIT (LE CERVEAU) ---
-
-
+# Dans vos fichiers de modèles ou de mixins
+from django.contrib.contenttypes.models import ContentType
+from django.forms.models import model_to_dict
+# Importez les fonctions utilitaires depuis l'emplacement exact de votre middleware :
+from .middleware import get_current_user, get_current_ip
 
 class AuditMixin:
     def __init__(self, *args, **kwargs):
@@ -70,6 +65,7 @@ class AuditMixin:
         return {}
 
     def enregistrer_audit(self, type_action):
+        # Utilisation des fonctions de résolutions du thread
         user = get_current_user()
         ip = get_current_ip()
         etat_actuel = self._capturer_etat()
@@ -90,7 +86,9 @@ class AuditMixin:
         elif type_action == 'SUPPRESSION':
             anciens = {k: str(v) for k, v in self._etat_initial.items()}
 
+        # Enregistrement dans la table d'audit centralisée
         if nouveaux or anciens or type_action == 'SUPPRESSION':
+            from .models import TraceurAudit # Évite les imports circulaires
             TraceurAudit.objects.create(
                 content_type=ContentType.objects.get_for_model(self),
                 object_id=str(self.pk),
@@ -98,11 +96,12 @@ class AuditMixin:
                 table_concernee=self.__class__.__name__,
                 etat_ancien=anciens,
                 etat_actuel=nouveaux,
-                utilisateur=user,
-                adresse_ip=ip
+                utilisateur=user, # Sera désormais l'instance User JWT réelle et non plus None
+                adresse_ip=ip     # Sera l'IP résolue
             )
 
-
+        if type_action != 'SUPPRESSION':
+            self._etat_initial = etat_actuel
 # --- Base pour tous tes modèles avec Audit ---
 class BaseAuditModel(AuditMixin, models.Model):
     class Meta:
@@ -118,12 +117,23 @@ class BaseAuditModel(AuditMixin, models.Model):
         super().delete(*args, **kwargs)
         
 
+class ImmutableTraceurAuditQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        raise ValidationError("Les journaux d'audit sont immuables.")
+
+    def delete(self):
+        raise ValidationError("Les journaux d'audit sont immuables.")
+
+    def bulk_create(self, objs, **kwargs):
+        raise ValidationError("Les journaux d'audit doivent être créés avec leur chaîne de hachage.")
+
+
 # --- TABLE D'AUDIT GLOBALE ---
 
 
 
 class TraceurAudit(models.Model):
-    content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
+    content_type = models.ForeignKey(ContentType, on_delete=models.PROTECT)
     object_id = models.CharField(max_length=100)  # ✅ FIX UUID
     content_object = GenericForeignKey('content_type', 'object_id')
 
@@ -132,19 +142,109 @@ class TraceurAudit(models.Model):
 
     etat_ancien = models.JSONField(null=True, blank=True)
     etat_actuel = models.JSONField(null=True, blank=True)
+    audit_uuid = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    module = models.CharField(max_length=100, blank=True)
+    entite_cible = models.CharField(max_length=150, blank=True)
+    entite_id = models.CharField(max_length=100, blank=True)
+    role_utilisateur = models.CharField(max_length=30, blank=True)
+    matricule_agent = models.CharField(max_length=50, blank=True)
+    etablissement_penitentiaire = models.ForeignKey(
+        "Prison", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="audit_logs",
+    )
+    user_agent = models.TextField(blank=True)
+    statut_succes_echec = models.BooleanField(default=True)
+    previous_hash = models.CharField(max_length=64, blank=True, default="")
+    entry_hash = models.CharField(max_length=64, blank=True, default="")
 
     utilisateur = models.ForeignKey(
         settings.AUTH_USER_MODEL,
-        on_delete=models.SET_NULL,
+        on_delete=models.PROTECT,
         null=True
     )
 
-    date_action = models.DateTimeField(auto_now_add=True)
+    date_action = models.DateTimeField(default=timezone.now, editable=False)
     adresse_ip = models.GenericIPAddressField(null=True, blank=True)
+    objects = models.Manager.from_queryset(ImmutableTraceurAuditQuerySet)()
+
+    def _hash_payload(self):
+        return {
+            "audit_uuid": str(self.audit_uuid),
+            "previous_hash": self.previous_hash,
+            "timestamp": self.date_action.isoformat(),
+            "user_id": str(self.utilisateur_id or ""),
+            "role_utilisateur": self.role_utilisateur,
+            "matricule_agent": self.matricule_agent,
+            "etablissement_penitentiaire_id": self.etablissement_penitentiaire_id,
+            "action": self.type_action,
+            "module": self.module,
+            "entite_cible": self.entite_cible or self.table_concernee,
+            "entite_id": self.entite_id or self.object_id,
+            "old_values": self.etat_ancien,
+            "new_values": self.etat_actuel,
+            "ip_address": str(self.adresse_ip or ""),
+            "user_agent": self.user_agent,
+            "success": self.statut_succes_echec,
+            "content_type_id": self.content_type_id,
+            "object_id": self.object_id,
+        }
+
+    def _calculate_entry_hash(self):
+        serialized = json.dumps(
+            self._hash_payload(),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            default=str,
+        )
+        return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Les journaux d'audit ne peuvent pas être modifiés.")
+        if self.audit_uuid is None:
+            self.audit_uuid = uuid.uuid4()
+
+        from django.db import transaction
+
+        using = kwargs.get("using") or self._state.db or "default"
+        kwargs["using"] = using
+        with transaction.atomic(using=using):
+            chain_head, _ = AuditChainState.objects.using(using).select_for_update().get_or_create(
+                pk=1, defaults={"last_hash": ""}
+            )
+            self.previous_hash = chain_head.last_hash
+            self.entry_hash = self._calculate_entry_hash()
+            super().save(*args, **kwargs)
+            chain_head.last_hash = self.entry_hash
+            chain_head.save(update_fields=["last_hash"], using=using)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Les journaux d'audit ne peuvent pas être supprimés.")
+
+    @classmethod
+    def verify_hash_chain(cls):
+        expected_previous = ""
+        for entry in cls.objects.order_by("pk").iterator():
+            if entry.audit_uuid is None:
+                return False
+            if entry.previous_hash != expected_previous:
+                return False
+            if entry.entry_hash != entry._calculate_entry_hash():
+                return False
+            expected_previous = entry.entry_hash
+        return True
 
     def __str__(self):
         return f"{self.table_concernee} - {self.type_action}"
-    
+
+
+class AuditChainState(models.Model):
+    last_hash = models.CharField(max_length=64, blank=True, default="")
+
+    class Meta:
+        verbose_name = "État de la chaîne d'audit"
+        verbose_name_plural = "État de la chaîne d'audit"
 
 
 
@@ -237,6 +337,26 @@ class Prison(AuditMixin, models.Model):
     def delete(self, *args, **kwargs):
         self.enregistrer_audit('SUPPRESSION')
         super().delete(*args, **kwargs)
+
+
+class AffectationUtilisateur(models.Model):
+    utilisateur = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="affectation_penitentiaire",
+    )
+    etablissement = models.ForeignKey(
+        Prison,
+        on_delete=models.PROTECT,
+        related_name="utilisateurs_habilites",
+    )
+
+    class Meta:
+        verbose_name = "Affectation d'utilisateur à un établissement"
+        verbose_name_plural = "Affectations d'utilisateurs aux établissements"
+
+    def __str__(self):
+        return f"{self.utilisateur} — {self.etablissement}"
 
 
 
@@ -334,6 +454,13 @@ class ActiviteJournaliere(BaseAuditModel):
     ]
     
     label = models.CharField(max_length=200)
+    prison = models.ForeignKey(
+        'Prison',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='activites_journalieres',
+    )
     heure_debut = models.TimeField()
     heure_fin = models.TimeField()
     type_activite = models.CharField(max_length=20, choices=TYPE_CHOICES)
@@ -352,6 +479,13 @@ class RationAlimentaire(BaseAuditModel):
     ]
     
     date = models.DateField(auto_now_add=True)
+    prison = models.ForeignKey(
+        'Prison',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='rations_alimentaires',
+    )
     repas = models.CharField(max_length=20, choices=REPAS_CHOICES)
     total_servi = models.IntegerField(default=0)
     total_attendu = models.IntegerField()
@@ -368,6 +502,13 @@ class Corvee(BaseAuditModel):
     ]
     
     label = models.CharField(max_length=200)
+    prison = models.ForeignKey(
+        'Prison',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='corvees',
+    )
     responsable_equipe = models.CharField(max_length=100)
     detenus_assignes = models.ManyToManyField('Detenu', related_name="corvees")
     statut = models.CharField(max_length=50, choices=STATUT_CHOICES, default="EN_COURS")
@@ -385,12 +526,15 @@ class Corvee(BaseAuditModel):
 
     
 
-# =================================================================
-# 1. DOSSIER JUDICIAIRE (Hérite de l'Audit)
-# =================================================================
+
+
+# On suppose que ton modèle de base d'audit est importé correctement
+# from core.models import BaseAuditModel
+
 class DossierJudiciaire(BaseAuditModel):
     """
-    Pivot central du suivi pénal d'un détenu.
+    Pivot central du suivi pénal d'un détenu avec algorithme
+    intégré de calcul de fin de peine (Quantum) et suivi des alertes.
     """
     # Relation unique : Un détenu = Un dossier actif
     detenu = models.OneToOneField(
@@ -451,18 +595,81 @@ class DossierJudiciaire(BaseAuditModel):
     # --- DATES CLÉS ---
     date_faits = models.DateField(null=True, blank=True)
     date_jugement = models.DateField(null=True, blank=True)
+
+    # --- INPUTS POUR L'ALGORITHME DE CALCUL ---
+    date_debut_detention = models.DateField(
+        null=True,
+        blank=True,
+        help_text="Date effective de l'arrestation (incluant la garde à vue / mandat de dépôt)"
+    )
+    peine_ans = models.PositiveIntegerField(default=0, verbose_name="Peine (Années)")
+    peine_mois = models.PositiveIntegerField(default=0, verbose_name="Peine (Mois)")
+    peine_jours = models.PositiveIntegerField(default=0, verbose_name="Peine (Jours)")
+
+    # --- OUTPUTS DE L'ALGO & ALERTES ---
     date_expiration_peine = models.DateField(
         null=True, 
         blank=True, 
-        verbose_name="Date de libération prévue"
+        verbose_name="Date de libération prévue/calculée"
+    )
+    alerte_sortie_declenchee = models.BooleanField(
+        default=False,
+        help_text="Devient True quand l'alerte des 15 jours a été envoyée"
     )
 
     def __str__(self):
         return f"Dossier {self.numero_rmp} - {self.detenu.nom}"
 
+    # 🧠 ALGORITHME / LOGIQUE MÉTIER DE CALCUL
+    def calculer_date_sortie(self):
+        """
+        Calcule mathématiquement la date d'expiration de la peine (Quantum)
+        à partir de la date de début de détention.
+        """
+        if not self.date_debut_detention:
+            return None
+
+        start_date = self.date_debut_detention
+
+        # 1. Ajout des années (gère les années bissextiles proprement via remplacement)
+        try:
+            target_date = start_date.replace(year=start_date.year + self.peine_ans)
+        except ValueError:
+            # Gère le cas rare du 29 février si l'année cible n'est pas bissextile
+            target_date = start_date.replace(year=start_date.year + self.peine_ans, day=28)
+
+        # 2. Ajout des mois (Logique de débordement des mois de l'année)
+        total_months = target_date.month + self.peine_mois
+        year_overflow = (total_months - 1) // 12
+        new_month = (total_months - 1) % 12 + 1
+        new_year = target_date.year + year_overflow
+
+        # Gestion sécurisée des fins de mois compliquées (ex: 31 Janvier + 1 mois -> 28 Février)
+        fallback_day = target_date.day
+        while True:
+            try:
+                target_date = target_date.replace(year=new_year, month=new_month, day=fallback_day)
+                break
+            except ValueError:
+                fallback_day -= 1 # Réduit le jour (31 -> 30 -> 29 -> 28) jusqu'à ce que ça passe
+
+        # 3. Ajout des jours restants
+        target_date += timedelta(days=self.peine_jours)
+
+        self.date_expiration_peine = target_date
+        return target_date
+
+    def save(self, *args, **kwargs):
+        # L'algorithme recalcule automatiquement la date avant chaque sauvegarde en base
+        if self.date_debut_detention:
+            self.calculer_date_sortie()
+        super().save(*args, **kwargs)
+
     class Meta:
         verbose_name = "Dossier Judiciaire"
         verbose_name_plural = "Dossiers Judiciaires"
+
+
 
 
 # =================================================================
@@ -508,6 +715,32 @@ class DocumentEcrou(BaseAuditModel):
         blank=True, 
         verbose_name="Date d'expiration légale"
     )
+    VERIFICATION_CHOICES = (
+        ("A_VERIFIER", "À vérifier"),
+        ("VALIDE", "Vérifié par un agent habilité"),
+        ("REJETE", "À régulariser"),
+    )
+    verification_statut = models.CharField(
+        max_length=20,
+        choices=VERIFICATION_CHOICES,
+        default="A_VERIFIER",
+    )
+    enregistre_par = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="documents_ecrou_enregistres",
+    )
+    verifie_par = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="documents_ecrou_verifies",
+    )
+    date_verification = models.DateTimeField(null=True, blank=True)
+    note_verification = models.TextField(blank=True)
 
     # Gestion de la corbeille
     est_archive = models.BooleanField(default=False)
@@ -553,6 +786,174 @@ class DocumentEcrouHistory(models.Model):
 
     class Meta:
         ordering = ['-date_action']
+
+
+class ProlongationDetention(BaseAuditModel):
+    VERIFICATION_CHOICES = (
+        ("A_VERIFIER", "À vérifier"),
+        ("VALIDEE", "Validée par un agent habilité"),
+        ("REJETEE", "À régulariser"),
+    )
+
+    document_initial = models.ForeignKey(
+        DocumentEcrou,
+        on_delete=models.PROTECT,
+        related_name="prolongations_emises",
+    )
+    document_prolongation = models.OneToOneField(
+        DocumentEcrou,
+        on_delete=models.PROTECT,
+        related_name="prolongation_de",
+    )
+    date_expiration_precedente = models.DateField()
+    statut_verification = models.CharField(
+        max_length=20,
+        choices=VERIFICATION_CHOICES,
+        default="A_VERIFIER",
+    )
+    cree_par = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="prolongations_detention_creees",
+    )
+    verifie_par = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="prolongations_detention_verifiees",
+    )
+    date_verification = models.DateTimeField(null=True, blank=True)
+    note_verification = models.TextField(blank=True)
+    date_creation = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-date_creation"]
+
+    def clean(self):
+        super().clean()
+        errors = {}
+        source = self.document_initial
+        extension = self.document_prolongation
+
+        if source.pk and extension.pk and source.pk == extension.pk:
+            errors["document_prolongation"] = "La pièce de prolongation doit être distincte du titre initial."
+        if source.type_document != "ODP" or extension.type_document != "ODP":
+            errors["document_prolongation"] = "Une prolongation doit être liée à des documents ODP."
+        if source.detenu_id != extension.detenu_id:
+            errors["document_prolongation"] = "Les deux pièces doivent concerner le même détenu."
+        if source.est_archive or extension.est_archive:
+            errors["document_prolongation"] = "Une pièce archivée ne peut pas appuyer une prolongation."
+        if source.verification_statut != "VALIDE":
+            errors["document_initial"] = "Le titre initial doit être vérifié avant d'être prolongé."
+        if not extension.fichier_scanne:
+            errors["document_prolongation"] = "La pièce officielle de prolongation doit être jointe."
+        if not source.date_expiration or not extension.date_expiration:
+            errors["document_prolongation"] = "Les dates d'expiration doivent figurer sur les pièces."
+        elif extension.date_expiration <= source.date_expiration:
+            errors["document_prolongation"] = "La nouvelle échéance doit être postérieure à la précédente."
+        if extension.date_emission < source.date_emission:
+            errors["document_prolongation"] = "La date d'émission de la prolongation précède le titre initial."
+
+        if errors:
+            raise ValidationError(errors)
+
+    def __str__(self):
+        return (
+            f"Prolongation {self.document_prolongation.numero_document} "
+            f"du détenu {self.document_initial.detenu.matricule}"
+        )
+
+
+class TacheVigie(BaseAuditModel):
+    TYPE_CHOICES = (
+        ("VERIFIER_TITRE", "Vérifier une pièce juridique"),
+        ("SUIVRE_ECHEANCE", "Suivre une échéance"),
+        ("REGULARISER_TITRE", "Régulariser une pièce rejetée"),
+        ("SUIVRE_PROLONGATION", "Vérifier une prolongation"),
+        ("AUTRE", "Autre suivi procédural"),
+    )
+    NIVEAU_CHOICES = (
+        ("INFORMATION", "Information"),
+        ("ATTENTION", "À surveiller"),
+        ("URGENT", "Urgent"),
+        ("CRITIQUE", "Critique"),
+    )
+    STATUT_CHOICES = (
+        ("OUVERTE", "Ouverte"),
+        ("EN_COURS", "En cours"),
+        ("TERMINEE", "Terminée"),
+        ("ANNULEE", "Annulée"),
+    )
+
+    detenu = models.ForeignKey(
+        Detenu,
+        on_delete=models.PROTECT,
+        related_name="taches_vigie",
+    )
+    document = models.ForeignKey(
+        DocumentEcrou,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="taches_vigie",
+    )
+    prolongation = models.ForeignKey(
+        ProlongationDetention,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="taches_vigie",
+    )
+    type_tache = models.CharField(max_length=30, choices=TYPE_CHOICES)
+    titre = models.CharField(max_length=180)
+    description = models.TextField(blank=True)
+    niveau = models.CharField(
+        max_length=20,
+        choices=NIVEAU_CHOICES,
+        default="ATTENTION",
+    )
+    statut = models.CharField(
+        max_length=20,
+        choices=STATUT_CHOICES,
+        default="OUVERTE",
+    )
+    date_echeance = models.DateField(null=True, blank=True)
+    cle_automatique = models.CharField(
+        max_length=160,
+        null=True,
+        blank=True,
+        unique=True,
+    )
+    assigne_a = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="taches_vigie_assignees",
+    )
+    cree_par = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="taches_vigie_creees",
+    )
+    termine_par = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="taches_vigie_terminees",
+    )
+    resolution = models.TextField(blank=True)
+    date_terminee = models.DateTimeField(null=True, blank=True)
+    date_creation = models.DateTimeField(auto_now_add=True)
+    date_modification = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["date_echeance", "-date_creation"]
+
+    def __str__(self):
+        return f"{self.get_niveau_display()} — {self.titre}"
 
 
 # =================================================================
@@ -604,10 +1005,25 @@ class Pavillon(BaseAuditModel):
         ('INFIRMERIE', 'Zone Médicale'),
         ('FEMME', 'Quartier Femmes'),
     )
-    nom = models.CharField(max_length=100, unique=True)
+    nom = models.CharField(max_length=100)
+    prison = models.ForeignKey(
+        'Prison',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='pavillons',
+    )
     type_zone = models.CharField(max_length=20, choices=TYPES_ZONE, default='NORMAL')
     description = models.TextField(blank=True)
     is_deleted = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=('prison', 'nom'),
+                name='unique_pavillon_name_per_prison',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.nom} [{self.get_type_zone_display()}]"
@@ -1112,6 +1528,13 @@ from django.utils import timezone
 # =================================================================
 
 class StockMedicament(BaseAuditModel):
+    prison = models.ForeignKey(
+        'Prison',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='stocks_medicaments',
+    )
     nom = models.CharField(max_length=100)
     quantite = models.IntegerField()
     bloc_concerne = models.CharField(max_length=50) 
@@ -1121,6 +1544,13 @@ class StockMedicament(BaseAuditModel):
         return f"{self.nom} - {self.quantite} (Bloc: {self.bloc_concerne})"
 
 class ArticleCantine(BaseAuditModel):
+    prison = models.ForeignKey(
+        'Prison',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='articles_cantine',
+    )
     nom = models.CharField(max_length=100)
     prix = models.DecimalField(max_digits=10, decimal_places=2) 
     stock = models.IntegerField(default=0)
@@ -1194,6 +1624,13 @@ class Agent(BaseAuditModel):
     ]
 
     # --- IDENTIFICATION ---
+    prison = models.ForeignKey(
+        'Prison',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='agents',
+    )
     uuid = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
     matricule = models.CharField(max_length=50, unique=True, db_index=True)
     nni = models.CharField(max_length=20, unique=True, verbose_name="Numéro National d'Identité")
@@ -1276,7 +1713,14 @@ class Article(BaseAuditModel):
         ('Sécurité', 'Matériel de Sécurité'),
     ]
 
-    nom = models.CharField(max_length=200, unique=True, verbose_name="Désignation")
+    nom = models.CharField(max_length=200, verbose_name="Désignation")
+    prison = models.ForeignKey(
+        'Prison',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='articles_stock',
+    )
     categorie = models.CharField(max_length=50, choices=CATEGORIE_CHOICES, default='Alimentation')
     quantite = models.PositiveIntegerField(default=0, verbose_name="Quantité en stock")
     unite = models.CharField(max_length=20, help_text="Ex: Sacs, Boîtes, Unités, kg")
@@ -1284,6 +1728,14 @@ class Article(BaseAuditModel):
     valeur_unitaire = models.DecimalField(max_digits=10, decimal_places=2, default=0.00, help_text="Valeur estimée en $")
     est_archive = models.BooleanField(default=False, verbose_name="Dans la corbeille")
     derniere_mise_a_jour = models.DateTimeField(auto_now=True) # Se mettra à jour automatiquement
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=('prison', 'nom'),
+                name='unique_stock_article_name_per_prison',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.nom} ({self.quantite} {self.unite})"
@@ -1300,18 +1752,6 @@ class MouvementStock(BaseAuditModel):
     motif = models.CharField(max_length=255, help_text="Destinataire ou Fournisseur")
     reference_document = models.CharField(max_length=100, blank=True, null=True, help_text="N° de Bon de livraison ou de sortie")
     operateur = models.CharField(max_length=100, null=True, blank=True) 
-
-    def save(self, *args, **kwargs):
-        """Met à jour le stock automatiquement lors de la création d'un mouvement."""
-        with transaction.atomic():
-            super().save(*args, **kwargs) # On enregistre d'abord le mouvement
-            
-            # Mise à jour du stock
-            if self.type_mouvement == 'ENTRÉE':
-                self.article.quantite += self.quantite
-            else:
-                self.article.quantite -= self.quantite
-            self.article.save()
 
     def __str__(self):
         return f"{self.type_mouvement} - {self.article.nom} : {self.quantite}"

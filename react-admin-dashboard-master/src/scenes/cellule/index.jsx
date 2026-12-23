@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useCallback } from "react";
-import axios from "axios";
 import {
   Box, Typography, alpha, Button, Grid, Paper, TextField, MenuItem, 
   Stack, Snackbar, Alert, IconButton, Table, TableBody, TableCell, 
@@ -257,10 +256,10 @@ const GestionCellules = () => {
                       <Stack direction="row" spacing={1} justifyContent="flex-end">
                         <Tooltip title="Historique"><IconButton size="small" onClick={() => openHistory(cell)} sx={{ color: textMuted }}><HistoryOutlined /></IconButton></Tooltip>
                         <Tooltip title="Éditer"><IconButton size="small" onClick={() => { setSelectedCell(cell); setForm({ pavillon: cell.pavillon, numero: cell.numero, capacite_max: cell.capacite_max }); setOpenModal(true); }} sx={{ color: RDC_BLUE }}><EditOutlined /></IconButton></Tooltip>
-                        <Tooltip title="Supprimer"><IconButton size="small" onClick={() => axios.delete(`http://127.0.0.1:8000/api/cellules/${cell.id}/`).then(fetchData)} sx={{ color: RDC_RED }}><DeleteOutline /></IconButton></Tooltip>
+                        <Tooltip title="Supprimer"><IconButton size="small" onClick={() => api.delete(`cellules/${cell.id}/`).then(fetchData)} sx={{ color: RDC_RED }}><DeleteOutline /></IconButton></Tooltip>
                       </Stack>
                     ) : (
-                      <Button startIcon={<RestoreFromTrash />} color="success" variant="outlined" sx={{ borderRadius: 0 }} onClick={() => axios.post(`http://127.0.0.1:8000/api/cellules/${cell.id}/restaurer/`).then(fetchData)}>
+                      <Button startIcon={<RestoreFromTrash />} color="success" variant="outlined" sx={{ borderRadius: 0 }} onClick={() => api.post(`cellules/${cell.id}/restaurer/`).then(fetchData)}>
                         RESTAURER
                       </Button>
                     )}

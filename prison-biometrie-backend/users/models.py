@@ -7,6 +7,7 @@ class User(AbstractUser):
     ROLE_CHOICES = (
         ('ADMIN', 'Administrateur Système'),
         ('MINISTRE', 'Ministre de la Justice'),
+        ('INSPECTEUR', "Inspecteur d'audit"),
         ('DIRECTEUR', 'Directeur de Prison'),
         ('GREFFIER', 'Greffier De la Justice'),
         ('MEDECIN', 'Service Médical'),
@@ -60,3 +61,70 @@ class RolePermission(models.Model):
 
     def __str__(self):
         return f"{self.role} -> {self.permission.code}"
+
+
+
+# ==========================================
+# GESTION DES MENUS DYNAMIQUES
+# ==========================================
+
+class MenuSection(models.Model):
+    title = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True,
+        help_text="Titre du groupe (ex: 'Gestion des Détenus'). Laissez vide pour les liens principaux."
+    )
+    order = models.PositiveIntegerField(default=0, help_text="Ordre d'affichage de la section")
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ['order']
+        verbose_name = "Section de Menu"
+        verbose_name_plural = "Sections de Menu"
+
+    def __str__(self):
+        return self.title if self.title else "Section Principale (Sans titre)"
+
+
+class MenuItem(models.Model):
+    section = models.ForeignKey(MenuSection, on_delete=models.CASCADE, related_name='items')
+    title = models.CharField(max_length=100, help_text="Libellé du menu (ex: Liste des Détenus)")
+    path = models.CharField(max_length=200, help_text="Route React (ex: /detenus/liste)")
+    icon = models.CharField(max_length=100, help_text="Nom exact de l'icône MUI (ex: PeopleAltOutlined)")
+    order = models.PositiveIntegerField(default=0, help_text="Ordre à l'intérieur de la section")
+    is_active = models.BooleanField(default=True)
+
+    # 🔐 Option 1 : Permission spécifique requise (optionnel)
+    required_permission = models.ForeignKey(
+        Permission,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="menu_items",
+        help_text="Si renseigné, l'utilisateur doit avoir cette permission pour voir ce menu."
+    )
+
+    class Meta:
+        ordering = ['order']
+        verbose_name = "Élément de Menu"
+        verbose_name_plural = "Éléments de Menu"
+
+    def __str__(self):
+        return f"{self.title} ({self.path})"
+
+
+class MenuItemRole(models.Model):
+    """
+    🔐 Option 2 : Association directe entre un menu et tes ROLE_CHOICES
+    """
+    menu_item = models.ForeignKey(MenuItem, on_delete=models.CASCADE, related_name='allowed_roles')
+    role = models.CharField(max_length=20, choices=User.ROLE_CHOICES)
+
+    class Meta:
+        unique_together = ('menu_item', 'role')
+        verbose_name = "Rôle autorisé pour le menu"
+        verbose_name_plural = "Rôles autorisés pour les menus"
+
+    def __str__(self):
+        return f"{self.menu_item.title} -> {self.role}"

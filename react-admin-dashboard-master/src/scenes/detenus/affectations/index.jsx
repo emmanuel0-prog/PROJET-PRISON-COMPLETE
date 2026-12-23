@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useMemo } from "react";
-import axios from "axios";
 import {
   Box, Typography, alpha, Button, Grid, Stack, Paper, TextField, 
   MenuItem, Chip, CircularProgress, Snackbar, Alert, useTheme, IconButton, Tooltip
@@ -56,10 +55,10 @@ const TransfertDetenu = () => {
   const fetchData = async () => {
     try {
       const [resPav, resCell, resDet, resTrans] = await Promise.all([
-        api.get("http://127.0.0.1:8000/api/pavillons/"),
-        api.get("http://127.0.0.1:8000/api/cellules/"),
-        api.get("http://127.0.0.1:8000/api/detenus/"),
-        api.get("http://127.0.0.1:8000/api/affectations/")
+        api.get("pavillons/"),
+        api.get("cellules/"),
+        api.get("detenus/"),
+        api.get("affectations/")
       ]);
       setPavillons(resPav.data);
       setCellules(resCell.data);
@@ -115,7 +114,7 @@ const handleValider = async () => {
       : "";
 
     try {
-      await api.post("http://127.0.0.1:8000/api/affectations/", {
+      await api.post("affectations/", {
         detenu: formData.detenuId,
         detenu_nom: nomComplet,
         cellule: formData.celluleId,
