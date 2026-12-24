@@ -44,6 +44,8 @@ python manage.py migrate
 python manage.py collectstatic --noinput
 ```
 
+La reconnaissance faciale dépend de `dlib`, qui peut être compilé depuis ses sources sur Linux. Effectuer cette installation sur un staging ou après redimensionnement du serveur à au moins 4 Go de mémoire, avec `build-essential`, `cmake` et `python3-dev`; limiter la compilation avec `CMAKE_BUILD_PARALLEL_LEVEL=1`. Vérifier l'import de `face_recognition` et `dlib` avant de redémarrer Gunicorn.
+
 Installer le tableau de bord séparément :
 
 ```powershell
