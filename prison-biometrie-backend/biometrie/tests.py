@@ -51,6 +51,33 @@ class FacialRecognitionEstablishmentScopeTests(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(self.user)
 
+    def test_face_operations_report_unavailable_when_library_is_not_installed(self):
+        image = SimpleUploadedFile(
+            "visage.jpg",
+            b"image",
+            content_type="image/jpeg",
+        )
+        with patch("biometrie.views.face_recognition", None):
+            enroll_response = self.client.post(
+                reverse("reconnaissancefaciale-enregistrer-visage"),
+                {"detenu": self.own_detainee.pk, "image": image},
+                format="multipart",
+            )
+            identify_response = self.client.post(
+                reverse("reconnaissancefaciale-identifier-detenu"),
+                {
+                    "image": SimpleUploadedFile(
+                        "visage.jpg",
+                        b"image",
+                        content_type="image/jpeg",
+                    )
+                },
+                format="multipart",
+            )
+
+        self.assertEqual(enroll_response.status_code, 503)
+        self.assertEqual(identify_response.status_code, 503)
+
     @staticmethod
     def create_prison(ville, code):
         return Prison.objects.create(
@@ -86,10 +113,10 @@ class FacialRecognitionEstablishmentScopeTests(TestCase):
             [self.own_detainee.pk],
         )
 
-    @patch("biometrie.views.face_recognition.load_image_file")
+    @patch("biometrie.views.face_recognition")
     def test_enrollment_rejects_another_establishment_before_processing_image(
         self,
-        load_image_file,
+        face_recognition,
     ):
         response = self.client.post(
             reverse("reconnaissancefaciale-enregistrer-visage"),
@@ -105,21 +132,19 @@ class FacialRecognitionEstablishmentScopeTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 404)
-        load_image_file.assert_not_called()
+        face_recognition.load_image_file.assert_not_called()
         self.assertEqual(
             ReconnaissanceFaciale.objects.filter(detenu=self.other_detainee).count(),
             1,
         )
 
-    @patch("biometrie.views.face_recognition.face_encodings")
-    @patch("biometrie.views.face_recognition.load_image_file")
+    @patch("biometrie.views.face_recognition")
     def test_enrollment_saves_face_for_assigned_establishment(
         self,
-        load_image_file,
-        face_encodings,
+        face_recognition,
     ):
-        load_image_file.return_value = object()
-        face_encodings.return_value = [np.array([0.3] * 128)]
+        face_recognition.load_image_file.return_value = object()
+        face_recognition.face_encodings.return_value = [np.array([0.3] * 128)]
         response = self.client.post(
             reverse("reconnaissancefaciale-enregistrer-visage"),
             {

@@ -44,8 +44,6 @@ python manage.py migrate
 python manage.py collectstatic --noinput
 ```
 
-La reconnaissance faciale dépend de `dlib`, qui peut être compilé depuis ses sources sur Linux. Effectuer cette installation sur un staging ou après redimensionnement du serveur à au moins 4 Go de mémoire, avec `build-essential`, `cmake` et `python3-dev`; limiter la compilation avec `CMAKE_BUILD_PARALLEL_LEVEL=1`. Vérifier l'import de `face_recognition` et `dlib` avant de redémarrer Gunicorn.
-
 Installer le tableau de bord séparément :
 
 ```powershell
@@ -53,6 +51,8 @@ Set-Location react-admin-dashboard-master
 npm ci
 npm run build
 ```
+
+La reconnaissance faciale est facultative. L'installation standard n'installe pas `face_recognition` ni `dlib`; sans eux, le backend démarre normalement et les actions faciales répondent HTTP 503. Pour les environnements de développement ou de test uniquement, installer `prison-biometrie-backend/requirements-face-recognition.txt`. Ne pas installer ces bibliothèques en production.
 
 Configurer le serveur WSGI/ASGI et le proxy selon l'infrastructure retenue. Ne pas exposer Redis ou PostgreSQL au réseau public. Le service Django ne doit pas tourner en mode `runserver` en production.
 

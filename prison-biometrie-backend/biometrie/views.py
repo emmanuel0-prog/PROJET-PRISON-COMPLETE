@@ -1,5 +1,8 @@
 import numpy as np
-import face_recognition
+try:
+    import face_recognition
+except ImportError:
+    face_recognition = None
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
@@ -38,6 +41,12 @@ class ReconnaissanceFacialeViewSet(EstablishmentScopeMixin, viewsets.ModelViewSe
         """
         Prend une photo, extrait le vecteur et l'associe à un détenu.
         """
+        if face_recognition is None:
+            return Response(
+                {"error": "La reconnaissance faciale n'est pas activée sur ce serveur."},
+                status=503,
+            )
+
         detenu_id = request.data.get('detenu')
         image_file = request.FILES.get('image')
 
@@ -80,6 +89,12 @@ class ReconnaissanceFacialeViewSet(EstablishmentScopeMixin, viewsets.ModelViewSe
         """
         Compare une photo prise en direct avec toute la base de données.
         """
+        if face_recognition is None:
+            return Response(
+                {"error": "La reconnaissance faciale n'est pas activée sur ce serveur."},
+                status=503,
+            )
+
         image_file = request.FILES.get('image')
         if not image_file:
             return Response({"error": "Photo requise"}, status=400)

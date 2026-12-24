@@ -56,7 +56,10 @@ from .access import (
 # ==========================================
 # 7. FACE RECOGNITION (SI UTILISÉ)
 # ==========================================
-import face_recognition
+try:
+    import face_recognition
+except ImportError:
+    face_recognition = None
 import numpy as np
 from io import BytesIO
 from django.core.files.uploadedfile import InMemoryUploadedFile
@@ -2554,6 +2557,12 @@ class PointageViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
         Scan combiné : Matricule + Reconnaissance Faciale
         Attends : { 'matricule': 'AP-2026', 'image': [Fichier Image] }
         """
+        if face_recognition is None:
+            return Response(
+                {"error": "La reconnaissance faciale n'est pas activée sur ce serveur."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
         matricule = request.data.get('matricule')
         image_file = request.FILES.get('image')
 

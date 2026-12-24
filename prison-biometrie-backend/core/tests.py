@@ -1,5 +1,6 @@
 import json
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
@@ -189,6 +190,23 @@ class EstablishmentScopeTests(TestCase):
         self.assertEqual(response.data["total"], 1)
         self.assertEqual(response.data["prevenus"], 1)
         self.assertEqual(response.data["condamnes"], 0)
+
+
+class OptionalFaceRecognitionTests(TestCase):
+    def test_staff_pointage_reports_facial_recognition_unavailable(self):
+        user = get_user_model().objects.create_user(
+            username="pointage-no-face-library",
+            password="test-password",
+            role="AGENT",
+        )
+        client = APIClient()
+        client.force_authenticate(user)
+
+        with patch("core.views.face_recognition", None):
+            response = client.post(reverse("pointage-scanner"), {}, format="json")
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("reconnaissance faciale", response.data["error"])
 
 
 class TraceurAuditTests(TestCase):
