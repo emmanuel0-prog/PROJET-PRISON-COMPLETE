@@ -44,6 +44,7 @@ def seed_permissions():
 
         # ===== DETENUS =====
         ("Voir Détenus", "voir_detenus", "Consulter détenus", "DETENU"),
+        ("Consulter les dossiers des détenus", "view_detenu", "Lecture des dossiers des détenus", "DETENU"),
         ("Gérer Détenus", "gerer_detenus", "CRUD détenus", "DETENU"),
         ("Libérer Détenu", "liberate_detenu", "Libération détenu", "DETENU"),
         ("Corbeille Détenu", "corbeille_detenu", "Voir corbeille", "DETENU"),
@@ -86,6 +87,15 @@ def seed_permissions():
         ("Enregistrer Sortie", "enregistrer_sortie", "Sortie détenu", "MOUVEMENT"),
         ("Retour Détenu", "retour_detenu", "Retour détenu", "MOUVEMENT"),
         ("Vérifier Détenu", "verifier_detenu", "Recherche détenu", "MOUVEMENT"),
+
+        # ===== TABLEAUX DE BORD ET RAPPORTS =====
+        ("Voir les établissements", "view_prison", "Consulter les établissements autorisés", "ETABLISSEMENT"),
+        ("Voir la cartographie nationale", "view_carte_prisons", "Consulter la cartographie des établissements", "DASHBOARD"),
+        ("Consulter le tableau IA avancé", "view_dashboard_ia_avance", "Consulter les indicateurs IA autorisés", "DASHBOARD"),
+        ("Consulter le tableau de bord", "dashboard_view", "Consulter les indicateurs de tableau de bord autorisés", "DASHBOARD"),
+        ("Consulter le tableau global", "view_dashboard_global", "Consulter la synthèse globale autorisée", "DASHBOARD"),
+        ("Consulter le tableau d'intelligence", "dashboard_intelligence_view", "Consulter les indicateurs d'intelligence autorisés", "DASHBOARD"),
+        ("Générer les rapports IA", "generer_rapports_ia", "Générer les rapports institutionnels autorisés", "RAPPORT"),
     ]
 
     created = 0
@@ -124,7 +134,9 @@ def seed_permissions():
         ],
 
         "DIRECTEUR": [
-            "voir_detenus", "gerer_detenus", "liberate_detenu",
+            "voir_detenus", "view_detenu", "gerer_detenus", "liberate_detenu",
+            "view_prison", "view_dashboard_ia_avance", "dashboard_intelligence_view",
+            "generer_rapports_ia",
             "voir_dossiers", "gerer_dossiers",
             "voir_documents", "gerer_documents",
             "voir_pavillons", "gerer_pavillons",
@@ -135,12 +147,12 @@ def seed_permissions():
         ],
 
         "GREFFIER": [
-            "voir_dossiers", "gerer_dossiers",
+            "view_detenu", "voir_dossiers", "gerer_dossiers",
             "voir_documents", "audit_documents"
         ],
 
         "MEDECIN": [
-            "voir_detenus",
+            "view_detenu", "voir_detenus",
             "historique_detenu"
         ],
 
@@ -150,7 +162,7 @@ def seed_permissions():
         ],
 
         "AGENT": [
-            "voir_detenus",
+            "view_detenu", "voir_detenus",
             "update_status_detenu",
             "voir_cellules",
             "voir_affectations",
@@ -160,10 +172,16 @@ def seed_permissions():
         ],
 
         "SECURITE": [
-            "voir_detenus",
+            "view_detenu", "voir_detenus",
             "historique_detenu",
+            "view_dashboard_ia_avance", "dashboard_intelligence_view",
             "voir_mouvements",
             "historique_mouvement"
+        ],
+
+        "INSPECTEUR": [
+            "view_detenu", "view_prison", "view_carte_prisons",
+            "dashboard_intelligence_view", "generer_rapports_ia",
         ],
     }
 
@@ -171,8 +189,14 @@ def seed_permissions():
 
     for role, perms in ROLE_CONFIG.items():
 
-        if perms == ALL_PERMS:
+        if role in {"ADMIN", "MINISTRE"}:
             perm_objects = ALL_PERMS
+            if role == "MINISTRE":
+                perm_objects = [
+                    permission
+                    for permission in ALL_PERMS
+                    if permission.code != "liberate_detenu"
+                ]
         else:
             perm_objects = Permission.objects.filter(code__in=perms)
 

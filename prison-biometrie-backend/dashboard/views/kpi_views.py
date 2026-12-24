@@ -6,6 +6,7 @@ from datetime import timedelta
 from ..services.stats_service import DashboardService
 from ..services.intelligence_service import IntelligenceService, PredictionService
 
+from core.access import NATIONAL_READ_ROLES, accessible_establishment_ids
 from core.models import DocumentEcrou
 from users.permissions import HasDynamicPermission
 
@@ -36,7 +37,18 @@ class IntelligenceDashboardView(APIView):
         return [HasDynamicPermission()]
 
     def get(self, request):
-        data = IntelligenceService.get_dashboard()
+        user = request.user
+        if user.is_superuser or user.role in NATIONAL_READ_ROLES:
+            prison_ids = None
+        else:
+            prison_ids = accessible_establishment_ids(user)
+            if not prison_ids:
+                return Response(
+                    {"detail": "Aucun établissement n'est affecté à ce compte."},
+                    status=403,
+                )
+
+        data = IntelligenceService.get_dashboard(prison_ids=prison_ids)
         return Response(data)
 
 

@@ -14,16 +14,30 @@ from sklearn.ensemble import IsolationForest
 
 class IAAvanceService:
 
+    @staticmethod
+    def _visitors(prison_ids=None):
+        visitors = Visiteur.objects.all()
+        if prison_ids is not None:
+            visitors = visitors.filter(detenu_visite__prison_id__in=prison_ids)
+        return visitors
+
+    @staticmethod
+    def _detainees(prison_ids=None):
+        detainees = Detenu.objects.all()
+        if prison_ids is not None:
+            detainees = detainees.filter(prison_id__in=prison_ids)
+        return detainees
+
     # ================================
     # 1️⃣ SCORING INTELLIGENT VISITEURS
     # ================================
     @staticmethod
-    def score_visiteurs():
+    def score_visiteurs(prison_ids=None):
         last_30_days = timezone.now() - timedelta(days=30)
 
         # 🔥 GROUP BY intelligent (clé unique visiteur)
         visiteurs = (
-            Visiteur.objects
+            IAAvanceService._visitors(prison_ids)
             .filter(heure_entree__gte=last_30_days)
             .values('telephone', 'piece_identite_numero')
             .annotate(
@@ -66,11 +80,11 @@ class IAAvanceService:
     # 2️⃣ DÉTECTION FAUX NOMS 👀
     # ================================
     @staticmethod
-    def detect_faux_noms():
+    def detect_faux_noms(prison_ids=None):
         last_30_days = timezone.now() - timedelta(days=30)
 
         visiteurs = (
-            Visiteur.objects
+            IAAvanceService._visitors(prison_ids)
             .filter(heure_entree__gte=last_30_days)
             .values('piece_identite_numero')
             .annotate(
@@ -94,11 +108,11 @@ class IAAvanceService:
     # 3️⃣ DÉTECTION ANOMALIES (ML)
     # ================================
     @staticmethod
-    def detect_anomalies_visiteurs():
+    def detect_anomalies_visiteurs(prison_ids=None):
         last_30_days = timezone.now() - timedelta(days=30)
 
         visiteurs = (
-            Visiteur.objects
+            IAAvanceService._visitors(prison_ids)
             .filter(heure_entree__gte=last_30_days)
             .values('heure_entree', 'telephone')
             .annotate(nombre_visites=Count('id'))
@@ -128,13 +142,13 @@ class IAAvanceService:
     # 4️⃣ PRÉDICTION AFFLUENCE
     # ================================
     @staticmethod
-    def predict_affluence_journaliere():
+    def predict_affluence_journaliere(prison_ids=None):
         today = timezone.now().date()
 
         data = []
         for i in range(7):
             day = today - timedelta(days=i)
-            count = Visiteur.objects.filter(
+            count = IAAvanceService._visitors(prison_ids).filter(
                 heure_entree__date=day
             ).count()
 
@@ -155,11 +169,12 @@ class IAAvanceService:
     # 5️⃣ ALERTES TEMPS RÉEL
     # ================================
     @staticmethod
-    def alertes_temps_reel():
+    def alertes_temps_reel(prison_ids=None):
         last_24h = timezone.now() - timedelta(hours=24)
         alertes = []
 
-        visiteurs = Visiteur.objects.filter(heure_entree__gte=last_24h)
+        visiteurs_scope = IAAvanceService._visitors(prison_ids)
+        visiteurs = visiteurs_scope.filter(heure_entree__gte=last_24h)
 
         for v in visiteurs:
 
@@ -170,7 +185,7 @@ class IAAvanceService:
                 })
 
             # 🔥 recalcul dynamique
-            nb_visites = Visiteur.objects.filter(
+            nb_visites = visiteurs_scope.filter(
                 telephone=v.telephone
             ).count()
 
@@ -181,7 +196,9 @@ class IAAvanceService:
                 })
 
         # 🔥 détenus dangereux
-        nb_dangereux = Detenu.objects.filter(est_dangereux=True).count()
+        nb_dangereux = IAAvanceService._detainees(prison_ids).filter(
+            est_dangereux=True
+        ).count()
 
         if nb_dangereux > 0:
             alertes.append({
@@ -196,19 +213,24 @@ class IAAvanceService:
     # 6️⃣ DASHBOARD GLOBAL
     # ================================
     @staticmethod
-    def get_dashboard_avance():
-        cache_key = "dashboard_ia_avance_v2"
+    def get_dashboard_avance(prison_ids=None):
+        scope_key = (
+            "national"
+            if prison_ids is None
+            else ",".join(sorted(str(prison_id) for prison_id in prison_ids))
+        )
+        cache_key = f"dashboard_ia_avance_v2:{scope_key}"
 
         data = cache.get(cache_key)
         if data:
             return data
 
         data = {
-            "score_visiteurs": IAAvanceService.score_visiteurs(),
-            "faux_noms": IAAvanceService.detect_faux_noms(),
-            "anomalies": IAAvanceService.detect_anomalies_visiteurs(),
-            "prediction": IAAvanceService.predict_affluence_journaliere(),
-            "alertes": IAAvanceService.alertes_temps_reel(),
+            "score_visiteurs": IAAvanceService.score_visiteurs(prison_ids),
+            "faux_noms": IAAvanceService.detect_faux_noms(prison_ids),
+            "anomalies": IAAvanceService.detect_anomalies_visiteurs(prison_ids),
+            "prediction": IAAvanceService.predict_affluence_journaliere(prison_ids),
+            "alertes": IAAvanceService.alertes_temps_reel(prison_ids),
         }
 
         cache.set(cache_key, data, timeout=60)

@@ -3,6 +3,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 
 NATIONAL_ESTABLISHMENT_ROLES = {"INSPECTEUR"}
+NATIONAL_READ_ROLES = {"ADMIN", "INSPECTEUR", "MINISTRE"}
 
 
 def accessible_establishment_ids(user):

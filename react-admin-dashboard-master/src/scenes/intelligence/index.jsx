@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import {
   Box, Typography, useTheme, IconButton, Button, CircularProgress, 
-  Table, TableBody, TableCell, TableHead, TableRow, Chip
+  Table, TableBody, TableCell, TableHead, TableRow, Chip, Alert
 } from "@mui/material";
 import {
   Security, Radar, ErrorOutline, DeviceHub, 
@@ -17,17 +17,54 @@ const IntelligenceANR = () => {
   const colors = tokens(theme.palette.mode);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
+    setLoading(true);
+    setLoadError("");
     api.get("/dashboard/ia-avance/")
-      .then(res => {
+      .then((res) => {
         setData(res.data);
-        setLoading(false);
       })
-      .catch(err => console.error("Erreur ANR Data:", err));
-  }, []);
+      .catch((err) => {
+        console.error("Erreur ANR Data:", err);
+        setLoadError(
+          err.response?.status === 403
+            ? "Votre compte ne dispose pas d'un établissement autorisé pour ces indicateurs."
+            : "Impossible de charger les données d'intelligence."
+        );
+      })
+      .finally(() => setLoading(false));
+  }, [retryCount]);
 
   if (loading) return <Box p="20px"><CircularProgress color="secondary" /></Box>;
+  if (loadError) {
+    return (
+      <Box m="20px">
+        <Alert
+          severity="error"
+          action={
+            <Button
+              color="inherit"
+              size="small"
+              onClick={() => setRetryCount((count) => count + 1)}
+            >
+              Réessayer
+            </Button>
+          }
+        >
+          {loadError}
+        </Alert>
+      </Box>
+    );
+  }
+
+  const safeData = {
+    score_visiteurs: Array.isArray(data?.score_visiteurs) ? data.score_visiteurs : [],
+    faux_noms: Array.isArray(data?.faux_noms) ? data.faux_noms : [],
+    anomalies: Array.isArray(data?.anomalies) ? data.anomalies : [],
+  };
 
   return (
     <Box m="20px">
@@ -52,7 +89,7 @@ const IntelligenceANR = () => {
         {/* SCORE DE RISQUE CRITIQUE */}
         <Box gridColumn="span 4" bgcolor={colors.primary[400]} display="flex" alignItems="center" justifyContent="center" borderLeft={`5px solid ${colors.redAccent[500]}`}>
           <StatBox
-            title={data.score_visiteurs.filter(v => v.score > 30).length.toString()}
+            title={safeData.score_visiteurs.filter(v => v.score > 30).length.toString()}
             subtitle="Visiteurs à Haut Risque"
             progress="0.30"
             increase="Alerte Score"
@@ -63,7 +100,7 @@ const IntelligenceANR = () => {
         {/* USURPATIONS D'IDENTITÉ DÉTECTÉES */}
         <Box gridColumn="span 4" bgcolor={colors.primary[400]} display="flex" alignItems="center" justifyContent="center" borderLeft={`5px solid ${colors.blueAccent[500]}`}>
           <StatBox
-            title={data.faux_noms.length.toString()}
+            title={safeData.faux_noms.length.toString()}
             subtitle="Anomalies Identité (Faux Noms)"
             progress="1"
             increase="Suspicion d'usurpation"
@@ -96,7 +133,7 @@ const IntelligenceANR = () => {
               </TableRow>
             </TableHead>
             <TableBody>
-              {data.faux_noms.map((row, i) => (
+              {safeData.faux_noms.map((row, i) => (
                 <TableRow key={i}>
                   <TableCell sx={{ fontSize: '10px', color: colors.blueAccent[300] }}>{row.piece_identite_numero}</TableCell>
                   <TableCell align="center">
@@ -119,11 +156,11 @@ const IntelligenceANR = () => {
           <Typography variant="h5" fontWeight="600" color={colors.greenAccent[400]} mb="15px">
             <VerifiedUser /> Scoring Individuel des Visiteurs
           </Typography>
-          {data.score_visiteurs.map((visiteur, i) => (
+          {safeData.score_visiteurs.map((visiteur, i) => (
             <Box key={i} display="flex" justifyContent="space-between" alignItems="center" borderBottom={`1px solid ${colors.primary[500]}`} p="10px">
               <Box>
                 <Typography color={colors.greenAccent[500]} fontWeight="bold">{visiteur.telephone}</Typography>
-                <Typography variant="caption">ID: {visiteur.piece_identite_numero.substring(0, 15)}...</Typography>
+                <Typography variant="caption">ID: {String(visiteur.piece_identite_numero || "").substring(0, 15)}...</Typography>
               </Box>
               <Box textAlign="right">
                 <Typography variant="h6" color={visiteur.score > 30 ? colors.redAccent[500] : colors.gray[100]}>
@@ -141,7 +178,7 @@ const IntelligenceANR = () => {
              <ErrorOutline /> Anomalies de Fréquentation (Heures Suspectes)
            </Typography>
            <Box display="flex" flexWrap="wrap" gap="15px">
-             {data.anomalies.map((anom, i) => (
+             {safeData.anomalies.map((anom, i) => (
                <Box key={i} p="15px" border={`1px solid ${colors.redAccent[500]}`} borderRadius="4px" minWidth="250px">
                  <Typography color={colors.redAccent[500]} fontWeight="bold">ANOMALIE DÉTECTÉE</Typography>
                  <Typography variant="body2">Tél: {anom.telephone}</Typography>

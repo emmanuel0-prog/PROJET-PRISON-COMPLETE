@@ -25,6 +25,8 @@ const DashboardMinistreComplet = () => {
   const [data, setData] = useState(null);
   const [intel, setIntel] = useState(null); // Nouveau state pour l'intelligence
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [retryCount, setRetryCount] = useState(0);
 
   const RDC_BLUE = "#007FFF";
   const RDC_YELLOW = "#F7D618";
@@ -32,6 +34,8 @@ const DashboardMinistreComplet = () => {
 
   useEffect(() => {
     const fetchAllData = async () => {
+      setLoading(true);
+      setLoadError("");
       try {
         // Chargement parallèle des deux sources
         const [resDash, resIntel] = await Promise.all([
@@ -42,18 +46,44 @@ const DashboardMinistreComplet = () => {
         setIntel(resIntel.data);
       } catch (err) {
         console.error("Erreur lors de la récupération des données:", err);
+        setLoadError(
+          err.response?.status === 403
+            ? "Votre compte n'est pas habilité à consulter le tableau de bord national."
+            : "Impossible de charger le tableau de bord. Réessayez ultérieurement."
+        );
       } finally {
         setLoading(false);
       }
     };
     fetchAllData();
-  }, []);
+  }, [retryCount]);
 
-  if (loading || !data || !intel) return (
+  if (loading) return (
     <Box display="flex" justifyContent="center" alignItems="center" minHeight="100vh" sx={{ bgcolor: "#020c1b" }}>
       <CircularProgress sx={{ color: RDC_BLUE }} size={70} thickness={2} />
     </Box>
   );
+
+  if (loadError || !data || !intel) {
+    return (
+      <Box p={3}>
+        <Alert
+          severity="error"
+          action={
+            <Button
+              color="inherit"
+              size="small"
+              onClick={() => setRetryCount((count) => count + 1)}
+            >
+              Réessayer
+            </Button>
+          }
+        >
+          {loadError || "Les données nationales sont indisponibles."}
+        </Alert>
+      </Box>
+    );
+  }
 
   const { kpis, liberations, evolution, mouvements, infractions, geographie, intelligence } = data;
   const { alertes, top_cibles } = intel;

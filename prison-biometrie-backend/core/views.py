@@ -48,6 +48,7 @@ from asgiref.sync import async_to_sync
 from users.permissions import HasDynamicPermission
 from .access import (
     EstablishmentScopeMixin,
+    NATIONAL_READ_ROLES,
     assert_establishment_access,
     resolve_write_establishment_id,
     scope_queryset,
@@ -671,6 +672,7 @@ def get_client_ip(request):
 
 class DetenuViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
     establishment_lookup = 'prison'
+    national_scope_roles = NATIONAL_READ_ROLES
 
     # 🔐 BASE PERMISSIONS
     permission_classes = [IsAuthenticated, HasDynamicPermission]
@@ -2205,7 +2207,10 @@ class IntelligenceDashboardAPI(APIView):
 
         # --- 1. STATS GLOBALES ---
         visiteurs = scope_queryset(
-            Visiteur.objects.all(), request.user, 'detenu_visite__prison'
+            Visiteur.objects.all(),
+            request.user,
+            'detenu_visite__prison',
+            national_roles=NATIONAL_READ_ROLES,
         )
         visiteurs_jour = visiteurs.filter(heure_entree__date=today)
         stats = {

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import {
-  Box, Paper, Typography, Grid, CircularProgress, Chip, 
+  Box, Paper, Typography, Grid, CircularProgress, Chip, Alert,
   useTheme, alpha, Divider, Button, Avatar, List, ListItem, ListItemText, ListItemIcon, LinearProgress
 } from "@mui/material";
 import {
@@ -23,6 +23,8 @@ const DashboardIA = () => {
   
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [retryCount, setRetryCount] = useState(0);
 
   const BLUE = "#007FFF";
   const YELLOW = "#F7D618";
@@ -36,12 +38,17 @@ const DashboardIA = () => {
         setData(res.data);
       } catch (err) {
         console.error("Erreur IA API:", err);
+        setLoadError(
+          err.response?.status === 403
+            ? "Votre rôle n'est pas habilité à consulter ces indicateurs."
+            : "Impossible de charger le tableau IA. Réessayez ultérieurement."
+        );
       } finally {
         setLoading(false);
       }
     };
     fetchIAData();
-  }, []);
+  }, [retryCount]);
 
   if (loading) return (
     <Box display="flex" justifyContent="center" alignItems="center" minHeight="100vh" sx={{ bgcolor: "#020c1b" }}>
@@ -49,7 +56,41 @@ const DashboardIA = () => {
     </Box>
   );
 
-  const { score_visiteurs, faux_noms, anomalies, prediction, alertes } = data;
+  if (loadError) {
+    return (
+      <Box p={3}>
+        <Alert
+          severity="error"
+          action={
+            <Button
+              color="inherit"
+              size="small"
+              onClick={() => {
+                setLoading(true);
+                setLoadError("");
+                setRetryCount((count) => count + 1);
+              }}
+            >
+              Réessayer
+            </Button>
+          }
+        >
+          {loadError}
+        </Alert>
+      </Box>
+    );
+  }
+
+  const score_visiteurs = Array.isArray(data?.score_visiteurs) ? data.score_visiteurs : [];
+  const faux_noms = Array.isArray(data?.faux_noms) ? data.faux_noms : [];
+  const anomalies = Array.isArray(data?.anomalies) ? data.anomalies : [];
+  const alertes = Array.isArray(data?.alertes) ? data.alertes : [];
+  const prediction = {
+    ...data?.prediction,
+    historique: Array.isArray(data?.prediction?.historique)
+      ? data.prediction.historique
+      : [],
+  };
 
   // Configuration Chart Prédiction
   const predictionData = {

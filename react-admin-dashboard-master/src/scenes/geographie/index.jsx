@@ -68,6 +68,7 @@ const CartePrisons = () => {
   const [province, setProvince] = useState("ALL");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
+  const [retryCount, setRetryCount] = useState(0);
 
   // 🌍 Fonds de carte
   const mapTileUrl = isDark
@@ -77,6 +78,8 @@ const CartePrisons = () => {
   // 🔥 FETCH DATA
   useEffect(() => {
     const fetchData = async () => {
+      setLoading(true);
+      setLoadError("");
       try {
         const [pRes, dRes] = await Promise.all([
           api.get("/prisons/"),
@@ -87,13 +90,17 @@ const CartePrisons = () => {
         setDetenus(asList(dRes.data));
       } catch (error) {
         console.error("Erreur API :", error);
-        setLoadError("Impossible de charger les établissements et les effectifs. Vérifiez la connexion puis réessayez.");
+        setLoadError(
+          error.response?.status === 403
+            ? "Votre rôle ne dispose pas des autorisations nécessaires pour consulter les données de la carte."
+            : "Impossible de charger les établissements et les effectifs. Vérifiez la connexion puis réessayez."
+        );
       } finally {
         setLoading(false);
       }
     };
     fetchData();
-  }, []);
+  }, [retryCount]);
 
   // 🔥 LISTE DES PROVINCES
   const provinces = [...new Set(prisons.map(getProvince).filter(Boolean))];
@@ -195,7 +202,23 @@ const CartePrisons = () => {
         </Box>
       </Paper>
 
-      {loadError && <Alert severity="error" sx={{ mb: 3 }}>{loadError}</Alert>}
+      {loadError && (
+        <Alert
+          severity="error"
+          sx={{ mb: 3 }}
+          action={
+            <Button
+              color="inherit"
+              size="small"
+              onClick={() => setRetryCount((count) => count + 1)}
+            >
+              Réessayer
+            </Button>
+          }
+        >
+          {loadError}
+        </Alert>
+      )}
       <Grid container spacing={3}>
         {/* 🎛️ FILTRES & CARTE */}
         <Grid item xs={12} lg={8}>
@@ -225,7 +248,10 @@ const CartePrisons = () => {
             {/* 🗺️ MAP CONTAINER */}
             <Box sx={{ height: "600px", borderRadius: "12px", overflow: "hidden", border: `1px solid ${alpha(isDark ? '#fff' : '#000', 0.1)}` }}>
               <MapContainer center={[-4.038, 21.758]} zoom={5} style={{ height: "100%", width: "100%" }} zoomControl={false}>
-                <TileLayer url={mapTileUrl} />
+                <TileLayer
+                  url={mapTileUrl}
+                  attribution="&copy; OpenStreetMap contributors &copy; CARTO"
+                />
                 <ZoomControl position="bottomright" />
                 <HeatmapLayer heatData={heatData} />
 

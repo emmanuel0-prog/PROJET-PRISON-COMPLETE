@@ -191,6 +191,40 @@ class EstablishmentScopeTests(TestCase):
         self.assertEqual(response.data["prevenus"], 1)
         self.assertEqual(response.data["condamnes"], 0)
 
+    def test_minister_can_read_national_prisons_and_detainees(self):
+        minister = get_user_model().objects.create_user(
+            username="minister-national-scope",
+            password="test-password",
+            role="MINISTRE",
+        )
+        for code, name in (
+            ("view_prison", "Voir les établissements"),
+            ("view_detenu", "Voir les détenus"),
+        ):
+            permission, _ = Permission.objects.get_or_create(
+                code=code,
+                defaults={"name": name},
+            )
+            RolePermission.objects.get_or_create(
+                role=minister.role,
+                permission=permission,
+            )
+        self.client.force_authenticate(minister)
+
+        prisons_response = self.client.get(reverse("prison-list"))
+        detainees_response = self.client.get(reverse("detenu-list"))
+
+        self.assertEqual(prisons_response.status_code, 200)
+        self.assertEqual(detainees_response.status_code, 200)
+        self.assertEqual(
+            {row["id"] for row in prisons_response.data},
+            {self.prison.pk, self.other_prison.pk},
+        )
+        self.assertEqual(
+            {row["id"] for row in detainees_response.data},
+            {self.own_detainee.pk, self.other_detainee.pk},
+        )
+
 
 class OptionalFaceRecognitionTests(TestCase):
     def test_staff_pointage_reports_facial_recognition_unavailable(self):

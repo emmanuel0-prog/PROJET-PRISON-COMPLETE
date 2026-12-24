@@ -10,17 +10,24 @@ class IntelligenceService:
     """
 
     @staticmethod
-    def get_alertes():
+    def get_alertes(prison_ids=None):
         """
         Génère une liste d'alertes en temps réel (24h)
         """
         last_24h = timezone.now() - timedelta(hours=24)
         alertes = []
+        visiteurs_scope = Visiteur.objects.all()
+        detenus_scope = Detenu.objects.all()
+        if prison_ids is not None:
+            visiteurs_scope = visiteurs_scope.filter(
+                detenu_visite__prison_id__in=prison_ids
+            )
+            detenus_scope = detenus_scope.filter(prison_id__in=prison_ids)
 
         # Analyse des flux de visiteurs suspects
-        visiteurs = Visiteur.objects.filter(heure_entree__gte=last_24h)
+        visiteurs = visiteurs_scope.filter(heure_entree__gte=last_24h)
         for v in visiteurs:
-            nb_visites = Visiteur.objects.filter(
+            nb_visites = visiteurs_scope.filter(
                 nom_complet=v.nom_complet,
                 heure_entree__gte=last_24h
             ).count()
@@ -37,7 +44,7 @@ class IntelligenceService:
                 })
 
         # Analyse de la dangerosité
-        dangereux = Detenu.objects.filter(est_dangereux=True).count()
+        dangereux = detenus_scope.filter(est_dangereux=True).count()
         if dangereux > 0:
             alertes.append({
                 "type": "INFO",
@@ -45,7 +52,7 @@ class IntelligenceService:
             })
 
         # Alerte de capacité
-        total = Detenu.objects.filter(est_supprime=False).count()
+        total = detenus_scope.filter(est_supprime=False).count()
         if total > 200: # Seuil à adapter selon la prison
             alertes.append({
                 "type": "ALERTE",
@@ -55,12 +62,16 @@ class IntelligenceService:
         return alertes
 
     @staticmethod
-    def score_visiteur(nom):
+    def score_visiteur(nom, prison_ids=None):
         """
         Calcule un score de risque de 0 à 100 pour un visiteur spécifique
         """
         last_30_days = timezone.now() - timedelta(days=30)
-        visites = Visiteur.objects.filter(
+        visiteurs = Visiteur.objects.all()
+        if prison_ids is not None:
+            visiteurs = visiteurs.filter(detenu_visite__prison_id__in=prison_ids)
+
+        visites = visiteurs.filter(
             nom_complet=nom,
             heure_entree__gte=last_30_days
         ).count()
@@ -69,7 +80,7 @@ class IntelligenceService:
         if visites >= 5: score += 50
         elif visites >= 3: score += 30
 
-        suspect = Visiteur.objects.filter(
+        suspect = visiteurs.filter(
             nom_complet=nom,
             alerte_securite=True
         ).exists()
@@ -78,12 +89,16 @@ class IntelligenceService:
         return min(score, 100)
 
     @staticmethod
-    def get_top_cibles():
+    def get_top_cibles(prison_ids=None):
         """
         Identifie les détenus recevant le plus de visites (indicateur de risque)
         """
         last_30_days = timezone.now() - timedelta(days=30)
-        data = Visiteur.objects.filter(
+        visiteurs = Visiteur.objects.all()
+        if prison_ids is not None:
+            visiteurs = visiteurs.filter(detenu_visite__prison_id__in=prison_ids)
+
+        data = visiteurs.filter(
             heure_entree__gte=last_30_days
         ).values(
             'detenu_visite__nom',
@@ -102,11 +117,11 @@ class IntelligenceService:
         ]
 
     @staticmethod
-    def get_dashboard():
+    def get_dashboard(prison_ids=None):
         """Point d'entrée pour l'API Intelligence"""
         return {
-            "alertes": IntelligenceService.get_alertes(),
-            "top_cibles": IntelligenceService.get_top_cibles(),
+            "alertes": IntelligenceService.get_alertes(prison_ids),
+            "top_cibles": IntelligenceService.get_top_cibles(prison_ids),
         }
 
 
