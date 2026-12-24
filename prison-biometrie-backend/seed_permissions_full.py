@@ -4,6 +4,10 @@
 
 import os
 import django
+import sys
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
 
 # 🔧 Config Django
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'prison_biometrie.settings')
@@ -41,7 +45,7 @@ def seed_permissions():
         # ===== DETENUS =====
         ("Voir Détenus", "voir_detenus", "Consulter détenus", "DETENU"),
         ("Gérer Détenus", "gerer_detenus", "CRUD détenus", "DETENU"),
-        ("Libérer Détenu", "liberer_detenu", "Libération détenu", "DETENU"),
+        ("Libérer Détenu", "liberate_detenu", "Libération détenu", "DETENU"),
         ("Corbeille Détenu", "corbeille_detenu", "Voir corbeille", "DETENU"),
         ("Restaurer Détenu", "restaurer_detenu", "Restaurer détenu", "DETENU"),
         ("Purger Détenu", "purger_detenu", "Suppression définitive", "DETENU"),
@@ -114,10 +118,13 @@ def seed_permissions():
     ROLE_CONFIG = {
 
         "ADMIN": ALL_PERMS,
-        "MINISTRE": ALL_PERMS,
+        "MINISTRE": [
+            permission for permission in ALL_PERMS
+            if permission.code != "liberate_detenu"
+        ],
 
         "DIRECTEUR": [
-            "voir_detenus", "gerer_detenus",
+            "voir_detenus", "gerer_detenus", "liberate_detenu",
             "voir_dossiers", "gerer_dossiers",
             "voir_documents", "gerer_documents",
             "voir_pavillons", "gerer_pavillons",

@@ -672,10 +672,20 @@ class PasswordResetRequestView(APIView):
     def post(self, request):
         identifier = request.data.get('identifier')
 
-        if not identifier:
+        if not isinstance(identifier, str) or not identifier.strip():
             return Response(
                 {"error": "L'identifiant ou l'adresse email est requis."},
                 status=status.HTTP_400_BAD_REQUEST
+            )
+
+        identifier = identifier.strip()
+        if (
+            settings.EMAIL_BACKEND == 'django.core.mail.backends.smtp.EmailBackend'
+            and not settings.EMAIL_HOST
+        ):
+            return Response(
+                {"error": "La récupération par e-mail n'est pas configurée. Contactez l'administrateur."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE
             )
 
         user = User.objects.filter(username=identifier).first() or \
@@ -684,10 +694,9 @@ class PasswordResetRequestView(APIView):
         if user and user.email:
             otp = f"{random.randint(100000, 999999)}"
             cache_key = f"pwd_reset_{user.id}"
-            cache.set(cache_key, otp, timeout=600)
 
             try:
-                send_mail(
+                sent_count = send_mail(
                     subject="Code de réinitialisation - Ministère de la Justice (RDC)",
                     message=(
                         f"Bonjour {user.username},\n\n"
@@ -697,15 +706,31 @@ class PasswordResetRequestView(APIView):
                         f"Ce code expire dans 10 minutes.\n"
                         f"Si vous n'êtes pas à l'origine de cette demande, veuillez ignorer cet e-mail."
                     ),
-                    from_email=None,
+                    from_email=settings.DEFAULT_FROM_EMAIL,
                     recipient_list=[user.email],
-                    fail_silently=True,
+                    fail_silently=False,
                 )
-            except Exception as e:
-                print(f"\n[ERREUR EMAIL] Échec de l'envoi vers {user.email} : {e}\n")
+            except Exception:
+                cache.delete(cache_key)
+                logging.getLogger(__name__).exception(
+                    "Password reset email delivery failed."
+                )
+            else:
+                if sent_count:
+                    cache.set(cache_key, otp, timeout=600)
+                else:
+                    cache.delete(cache_key)
+                    logging.getLogger(__name__).error(
+                        "Password reset email backend did not send a message."
+                    )
 
         return Response(
-            {"message": "Si cet identifiant existe, un code de réinitialisation a été envoyé."},
+            {
+                "message": (
+                    "Si ce compte est associé à cette adresse, un code a été envoyé. "
+                    "Vérifiez votre boîte de réception et vos courriers indésirables."
+                )
+            },
             status=status.HTTP_200_OK
         )
 
@@ -784,7 +809,17 @@ class UserMenuView(APIView):
             "/mouvements-exterieurs-manage", "/centres-operations", "/stocks",
             "/preci", "/validation-deces", "/manage-deces", "/dashboard-medecin",
         ),
-        "GREFFIER": ("/detenus", "/dossiers", "/documents-ecrou", "/tribunaux", "/parquets"),
+        "GREFFIER": (
+            "/detenus/liste",
+            "/detenus/juridique",
+            "/detenus/identification",
+            "/detenus/alertes",
+            "/detenus/vigie",
+            "/dossiers",
+            "/documents-ecrou",
+            "/tribunaux",
+            "/parquets",
+        ),
         "MEDECIN": ("/carcerale/medical", "/dashboard-medecin", "/deces", "/manage-deces"),
         "INTENDANT": ("/stocks", "/carcerale/cantine", "/preci", "/centres-operations"),
         "AGENT": ("/personnel/presence", "/personnel/kiosque", "/carcerale", "/detenus/liste", "/detenus/identification"),

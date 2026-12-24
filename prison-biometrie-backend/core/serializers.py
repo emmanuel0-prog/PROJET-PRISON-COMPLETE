@@ -338,6 +338,34 @@ from rest_framework import serializers
 from .models import Pavillon, Cellule, AffectationCellule
 from django.core.exceptions import ValidationError
 
+class DetenuMobileSerializer(serializers.ModelSerializer):
+    nom_complet = serializers.SerializerMethodField()
+    prison_nom = serializers.CharField(source='prison.nom', read_only=True)
+    statut_juridique_label = serializers.CharField(
+        source='get_statut_juridique_display',
+        read_only=True,
+    )
+
+    class Meta:
+        model = Detenu
+        fields = [
+            'id',
+            'matricule',
+            'nom_complet',
+            'sexe',
+            'statut_juridique',
+            'statut_juridique_label',
+            'date_entree',
+            'etat',
+            'prison_nom',
+            'pavillon_actuel',
+            'cellule_actuelle',
+        ]
+
+    def get_nom_complet(self, obj):
+        return f"{obj.nom} {obj.postnom} {obj.prenom}".strip().upper()
+
+
 class PavillonSerializer(serializers.ModelSerializer):
     type_zone_label = serializers.CharField(source='get_type_zone_display', read_only=True)
 
@@ -620,6 +648,38 @@ class VisiteurSerializer(serializers.ModelSerializer):
             diff = fin - obj.heure_entree
             return int(diff.total_seconds() / 60)
         return None
+
+
+class VisiteurMobileSerializer(serializers.ModelSerializer):
+    detenu_visite_nom = serializers.SerializerMethodField()
+    detenu_visite_matricule = serializers.CharField(
+        source='detenu_visite.matricule',
+        read_only=True,
+    )
+    statut_label = serializers.CharField(source='get_statut_display', read_only=True)
+
+    class Meta:
+        model = Visiteur
+        fields = [
+            'id',
+            'nom_complet',
+            'type_visiteur',
+            'heure_entree',
+            'heure_sortie',
+            'statut_label',
+            'detenu_visite_nom',
+            'detenu_visite_matricule',
+        ]
+
+    def get_detenu_visite_nom(self, obj):
+        detenu = obj.detenu_visite
+        if not detenu:
+            return ""
+        return " ".join(
+            part for part in (detenu.nom, detenu.postnom, detenu.prenom) if part
+        ).strip()
+
+
 class WatchlistSerializer(serializers.ModelSerializer):
     """Pour la gestion de la liste noire"""
     class Meta:
@@ -675,6 +735,26 @@ class AgentSerializer(serializers.ModelSerializer):
         return value.upper()
 
 
+class AgentMobileSerializer(serializers.ModelSerializer):
+    nom_complet = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Agent
+        fields = [
+            'id',
+            'matricule',
+            'nom_complet',
+            'grade',
+            'statut',
+            'est_actif',
+            'secteur',
+            'affectation',
+        ]
+
+    def get_nom_complet(self, obj):
+        return f"{obj.nom} {obj.postnom} {obj.prenom}".strip().upper()
+
+
 
 from rest_framework import serializers
 from .models import Pointage, Agent
@@ -722,6 +802,18 @@ class ArticleSerializer(serializers.ModelSerializer):
 
     def get_en_rupture(self, obj):
         return obj.quantite <= obj.seuil_alerte
+
+
+class ArticleMobileSerializer(serializers.ModelSerializer):
+    en_rupture = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Article
+        fields = ['id', 'nom', 'categorie', 'quantite', 'unite', 'en_rupture']
+
+    def get_en_rupture(self, obj):
+        return obj.quantite <= obj.seuil_alerte
+
 
 class MouvementStockSerializer(serializers.ModelSerializer):
     article_nom = serializers.CharField(source='article.nom', read_only=True)

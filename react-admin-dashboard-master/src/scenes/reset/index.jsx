@@ -37,7 +37,7 @@ const ResetPassword = () => {
       if (step === 1) {
         await api.post("password-reset/request/", { identifier: form.identifier });
         setStep(2);
-        notify("Un code de réinitialisation a été envoyé.", "info");
+        notify("Si ce compte est associé à cette adresse, un code a été envoyé.", "info");
       } else {
         await api.post("password-reset/confirm/", {
           identifier: form.identifier,
@@ -85,7 +85,9 @@ const ResetPassword = () => {
               {step === 1 ? "Identifier le compte" : "Créer un nouveau mot de passe"}
             </Typography>
             <Typography color="text.secondary" sx={{ mb: 3.5, lineHeight: 1.6 }}>
-              {step === 1 ? "Utilisez l’identifiant ou l’adresse enregistrée sur votre compte." : "Saisissez le code reçu puis choisissez un nouveau mot de passe."}
+              {step === 1
+                ? "Utilisez l’identifiant ou l’adresse enregistrée sur votre compte."
+                : "Saisissez le code reçu puis choisissez un nouveau mot de passe. Si vous ne le recevez pas, vérifiez les courriers indésirables ou contactez l’administrateur."}
             </Typography>
 
             <Stack spacing={2}>

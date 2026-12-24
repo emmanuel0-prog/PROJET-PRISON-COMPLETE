@@ -34,7 +34,7 @@ def seed_menu():
                 {"title": "Dossiers Judiciaires", "path": "/detenus/juridique", "icon": "ContactsOutlined", "order": 4, "roles": ["ADMIN", "DIRECTEUR", "AGENT", "SECURITE"]},
                 {"title": "Identification Biométrique", "path": "/detenus/identification", "icon": "ContactsOutlined", "order": 5, "roles": ["ADMIN", "DIRECTEUR", "AGENT", "SECURITE"]},
                 {"title": "Alertes Juridiques", "path": "/detenus/alertes", "icon": "WarningAmber", "order": 6, "roles": ["ADMIN", "DIRECTEUR", "AGENT", "SECURITE"]},
-                {"title": "Libération", "path": "/detenus/liberation", "icon": "ExitToAppOutlined", "order": 7, "roles": ["ADMIN", "DIRECTEUR", "AGENT", "SECURITE"]},
+                {"title": "Libération", "path": "/detenus/liberation", "icon": "ExitToAppOutlined", "order": 7, "roles": ["DIRECTEUR"]},
                 {"title": "Affectation Cellules", "path": "/detenus/affectations", "icon": "MapOutlined", "order": 8, "roles": ["ADMIN", "DIRECTEUR", "AGENT", "SECURITE"]},
                 {"title": "Cartes Détenus", "path": "/detenus/carte", "icon": "ReceiptOutlined", "order": 9, "roles": ["ADMIN", "DIRECTEUR", "AGENT", "SECURITE"]},
                 {"title": "Gestion des Dossiers judiciaires", "path": "/dossiers", "icon": "GavelOutlined", "order": 10, "roles": ["ADMIN", "DIRECTEUR", "AGENT", "SECURITE"]},
@@ -193,6 +193,11 @@ def seed_menu():
                     role=role_code
                 )
                 total_items += int(role_created)
+
+            if item_data["path"] == "/detenus/liberation":
+                MenuItemRole.objects.filter(menu_item=item).exclude(
+                    role__in=item_data["roles"]
+                ).delete()
 
     print("Initialisation terminée.")
     print(f"Résumé : {total_sections} sections et {total_items} éléments/permissions créés.")

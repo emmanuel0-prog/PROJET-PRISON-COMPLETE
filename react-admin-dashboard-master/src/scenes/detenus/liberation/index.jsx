@@ -6,7 +6,7 @@ import {
   Box, Typography, useTheme, alpha, Button, Grid, Paper,
   TextField, MenuItem, Stack, Snackbar, Alert, Autocomplete,
   FormGroup, FormControlLabel, Checkbox, Divider, Card, CardContent, 
-  Avatar, CircularProgress, Dialog, DialogContent, DialogActions
+  Avatar, CircularProgress, Dialog, DialogContent, DialogActions, Chip
 } from "@mui/material";
 import {
   ArrowBackOutlined, PrintOutlined, GavelOutlined, 
@@ -50,6 +50,7 @@ const LiberationDetenu = () => {
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [stats, setStats] = useState({ actifs: 0, prevenus: 0, condamnes: 0 });
+  const [showReadyOnly, setShowReadyOnly] = useState(false);
   const [snackbar, setSnackbar] = useState({ open: false, msg: "", type: "success" });
   const [openPrint, setOpenPrint] = useState(false);
 
@@ -159,6 +160,22 @@ const LiberationDetenu = () => {
 
   const paperStyle = { p: 4, border: `2px solid ${alpha(bc, 0.2)}`, borderRadius: 0, boxShadow: "none", height: "100%" };
 
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const horizon = new Date(today);
+  horizon.setDate(horizon.getDate() + 30);
+
+  const readyToLeave = listeDetenus.filter((detenu) => {
+    const expiry = detenu.dossier_judiciaire?.date_expiration_peine;
+    if (!expiry) return false;
+    const expiryDate = new Date(`${expiry}T00:00:00`);
+    return expiryDate <= horizon;
+  }).sort((a, b) => {
+    const dateA = a.dossier_judiciaire?.date_expiration_peine || "9999-12-31";
+    const dateB = b.dossier_judiciaire?.date_expiration_peine || "9999-12-31";
+    return dateA.localeCompare(dateB);
+  });
+
   // Données pour le QRCode
   const qrData = detenuData 
     ? `DÉTENU: ${detenuData.matricule} | NOM: ${detenuData.nom} ${detenuData.postnom} | MOTIF: ${form.motif} | DATE: ${form.date_liberation}` 
@@ -204,8 +221,21 @@ const LiberationDetenu = () => {
 
       {/* RECHERCHE */}
       <Paper sx={{ p: 1, mb: 4, bgcolor: alpha(bc, 0.05), borderRadius: 0, border: `1px solid ${alpha(bc, 0.2)}` }}>
+        <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ xs: "stretch", sm: "center" }} px={1} py={0.5} gap={1}>
+          <Typography variant="caption" fontWeight={900} sx={{ opacity: 0.65 }}>
+            ÉCHÉANCES CALCULÉES SUR 30 JOURS
+          </Typography>
+          <Button
+            size="small"
+            variant={showReadyOnly ? "contained" : "outlined"}
+            onClick={() => setShowReadyOnly((value) => !value)}
+            sx={{ borderRadius: 0, fontWeight: 900 }}
+          >
+            ÉCHÉANCE PROCHE / EXPIRE ({readyToLeave.length})
+          </Button>
+        </Stack>
         <Autocomplete
-          options={listeDetenus}
+          options={showReadyOnly ? readyToLeave : listeDetenus}
           getOptionLabel={(o) => `${o.matricule || ''} - ${o.nom || ''} ${o.postnom || ''}`}
           value={listeDetenus.find(d => String(d.id) === String(detenuData?.id || detenuId)) || null}
           onChange={(e, v) => {

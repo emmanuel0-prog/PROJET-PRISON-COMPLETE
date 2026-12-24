@@ -102,6 +102,40 @@ class EstablishmentScopeTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual([row["id"] for row in response.data], [self.own_detainee.pk])
 
+    def test_mobile_detainee_list_is_scoped_and_excludes_sensitive_fields(self):
+        response = self.client.get(reverse("detenu-mobile"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([row["id"] for row in response.data], [self.own_detainee.pk])
+        self.assertEqual(
+            set(response.data[0]),
+            {
+                "id",
+                "matricule",
+                "nom_complet",
+                "sexe",
+                "statut_juridique",
+                "statut_juridique_label",
+                "date_entree",
+                "etat",
+                "prison_nom",
+                "pavillon_actuel",
+                "cellule_actuelle",
+            },
+        )
+
+    def test_mobile_detainee_list_requires_view_permission(self):
+        unauthorized_user = get_user_model().objects.create_user(
+            username="agent-without-detainee-access",
+            password="test-password",
+            role="AGENT",
+        )
+        self.client.force_authenticate(unauthorized_user)
+
+        response = self.client.get(reverse("detenu-mobile"))
+
+        self.assertEqual(response.status_code, 403)
+
     def test_director_cannot_retrieve_another_establishments_detainee(self):
         response = self.client.get(
             reverse("detenu-detail", kwargs={"pk": self.other_detainee.pk})

@@ -71,6 +71,28 @@ const VigieProcedurale = () => {
   const [closingTask, setClosingTask] = useState(null);
   const [resolution, setResolution] = useState("");
 
+  const verifyExtension = async () => {
+    if (!extensionToVerify) return;
+    try {
+      await api.post(
+        `/vigie-prolongations/${extensionToVerify.id}/verifier/`,
+        { decision: extensionDecision, note: extensionNote }
+      );
+      setExtensionToVerify(null);
+      setExtensionNote("");
+      notify(extensionDecision === "VALIDEE" ? "Prolongation vérifiée." : "Prolongation rejetée; une tâche de régularisation a été créée.");
+      setRefreshKey((value) => value + 1);
+    } catch (requestError) {
+      notify(
+        requestError.response?.data?.detail
+        || requestError.response?.data?.document_initial?.[0]
+        || requestError.response?.data?.document_prolongation?.[0]
+        || "La vérification de la prolongation n’a pas abouti.",
+        true
+      );
+    }
+  };
+
   useEffect(() => {
     let active = true;
     const load = async () => {
@@ -102,27 +124,6 @@ const VigieProcedurale = () => {
       }
     };
 
-    const verifyExtension = async () => {
-      if (!extensionToVerify) return;
-      try {
-        await api.post(
-          `/vigie-prolongations/${extensionToVerify.id}/verifier/`,
-          { decision: extensionDecision, note: extensionNote }
-        );
-        setExtensionToVerify(null);
-        setExtensionNote("");
-        notify(extensionDecision === "VALIDEE" ? "Prolongation vérifiée." : "Prolongation rejetée; une tâche de régularisation a été créée.");
-        setRefreshKey((value) => value + 1);
-      } catch (requestError) {
-        notify(
-          requestError.response?.data?.detail
-          || requestError.response?.data?.document_initial?.[0]
-          || requestError.response?.data?.document_prolongation?.[0]
-          || "La vérification de la prolongation n’a pas abouti.",
-          true
-        );
-      }
-    };
     load();
     return () => {
       active = false;

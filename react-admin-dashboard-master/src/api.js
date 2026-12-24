@@ -21,6 +21,14 @@ const api = axios.create({
 
 api.interceptors.request.use(
   (config) => {
+    const requestUrl = config.url?.split("?")[0] || "";
+    const isAuthenticationRequest = /(?:^|\/)(?:login|token\/refresh)\/?$/.test(requestUrl);
+
+    if (isAuthenticationRequest) {
+      config.headers.delete("Authorization");
+      return config;
+    }
+
     const token = localStorage.getItem("access");
 
     if (token) {

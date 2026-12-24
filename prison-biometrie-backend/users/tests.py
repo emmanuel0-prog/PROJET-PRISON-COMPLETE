@@ -1,11 +1,14 @@
 from django.test import TestCase
+from django.test import override_settings
+from django.core.cache import cache
+from django.core import mail
 from django.contrib.auth import get_user_model
 from django.urls import reverse
 from rest_framework.test import APIRequestFactory, force_authenticate
 from rest_framework.test import APIClient
 from unittest.mock import patch
 
-from .models import MenuItem, MenuItemRole, MenuSection
+from .models import MenuItem, MenuItemRole, MenuSection, RolePermission
 from .views import UserMenuView
 from core.models import Prison, Province, Ville
 
@@ -32,6 +35,43 @@ class MenuSeedIdempotencyTests(TestCase):
             first_counts,
         )
 
+    def test_release_menu_is_limited_to_directors(self):
+        from seed_menu import seed_menu
+
+        seed_menu()
+        item = MenuItem.objects.get(path="/detenus/liberation")
+        roles = set(
+            MenuItemRole.objects.filter(menu_item=item).values_list("role", flat=True)
+        )
+
+        self.assertEqual(roles, {"DIRECTEUR"})
+
+
+class ReleasePermissionSeedingTests(TestCase):
+    def test_only_director_receives_operational_release_permission(self):
+        from seed_permissions_full import seed_permissions
+
+        seed_permissions()
+
+        self.assertTrue(
+            RolePermission.objects.filter(
+                role="DIRECTEUR",
+                permission__code="liberate_detenu",
+            ).exists()
+        )
+        self.assertFalse(
+            RolePermission.objects.filter(
+                role="GREFFIER",
+                permission__code="liberate_detenu",
+            ).exists()
+        )
+        self.assertFalse(
+            RolePermission.objects.filter(
+                role="MINISTRE",
+                permission__code="liberate_detenu",
+            ).exists()
+        )
+
 
 class LoginAuthenticationTests(TestCase):
     def test_login_preserves_leading_and_trailing_password_spaces(self):
@@ -49,6 +89,78 @@ class LoginAuthenticationTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertIn("access", response.data)
+
+
+class PasswordResetRequestTests(TestCase):
+    def test_missing_smtp_configuration_is_reported_without_account_enumeration(self):
+        client = APIClient()
+        get_user_model().objects.create_user(
+            username="existing-user",
+            email="existing@example.test",
+            password="test-password",
+        )
+        with override_settings(
+            EMAIL_BACKEND="django.core.mail.backends.smtp.EmailBackend",
+            EMAIL_HOST="",
+        ):
+            known = client.post(
+                reverse("password-reset-request"),
+                {"identifier": "existing-user"},
+                format="json",
+            )
+            unknown = client.post(
+                reverse("password-reset-request"),
+                {"identifier": "unknown-user"},
+                format="json",
+            )
+
+        self.assertEqual(known.status_code, 503)
+        self.assertEqual(unknown.status_code, 503)
+        self.assertEqual(known.data, unknown.data)
+
+    @override_settings(
+        EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+        EMAIL_HOST="smtp.example.test",
+    )
+    def test_otp_is_stored_only_after_email_is_accepted(self):
+        user = get_user_model().objects.create_user(
+            username="reset-user",
+            email="reset-user@example.test",
+            password="old-password",
+        )
+
+        with patch("users.views.random.randint", return_value=123456):
+            response = APIClient().post(
+                reverse("password-reset-request"),
+                {"identifier": " reset-user "},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("123456", mail.outbox[0].body)
+        self.assertEqual(cache.get(f"pwd_reset_{user.id}"), "123456")
+
+    @override_settings(
+        EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+        EMAIL_HOST="smtp.example.test",
+    )
+    def test_failed_email_delivery_does_not_leave_a_valid_otp(self):
+        user = get_user_model().objects.create_user(
+            username="reset-mail-failure",
+            email="failure@example.test",
+            password="old-password",
+        )
+
+        with patch("users.views.send_mail", side_effect=OSError("SMTP unavailable")):
+            response = APIClient().post(
+                reverse("password-reset-request"),
+                {"identifier": user.username},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(cache.get(f"pwd_reset_{user.id}"))
 
 
 class UserMenuRoleFilteringTests(TestCase):

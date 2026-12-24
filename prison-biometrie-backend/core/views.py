@@ -109,6 +109,10 @@ from .models import (
 # ==========================================
 from .serializers import (
     DetenuSerializer,
+    DetenuMobileSerializer,
+    VisiteurMobileSerializer,
+    AgentMobileSerializer,
+    ArticleMobileSerializer,
     PrisonSerializer,
     CelluleSerializer,
     AffectationCelluleSerializer,
@@ -672,6 +676,7 @@ class DetenuViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
     permission_map = {
         'list': ['view_detenu'],
         'retrieve': ['view_detenu'],
+        'mobile': ['view_detenu'],
 
         'create': ['add_detenu'],
         'update': ['change_detenu'],
@@ -689,6 +694,11 @@ class DetenuViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
 
     queryset = Detenu.objects.all()
     serializer_class = DetenuSerializer
+
+    def get_serializer_class(self):
+        if self.action == 'mobile':
+            return DetenuMobileSerializer
+        return super().get_serializer_class()
 
     filter_backends = [
         DjangoFilterBackend,
@@ -724,6 +734,10 @@ class DetenuViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
             return base_query.filter(est_supprime=True)
 
         return self.scope_establishment(base_query.filter(est_supprime=False))
+
+    @action(detail=False, methods=['get'], url_path='mobile')
+    def mobile(self, request):
+        return self.list(request)
 
     # --- 1. LIBÉRATION ---
     @action(detail=True, methods=['post'], url_path='liberer')
@@ -1888,6 +1902,7 @@ class VisiteurViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
     permission_map = {
         'list': ['view_visiteur'],
         'retrieve': ['view_visiteur'],
+        'mobile': ['view_visiteur'],
 
         'create': ['add_visiteur'],
         'update': ['change_visiteur'],
@@ -1914,6 +1929,15 @@ class VisiteurViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
         perm_instance.required_permissions = perms  # ou perms selon ton class
 
         return base + [perm_instance]
+
+    def get_serializer_class(self):
+        if self.action == 'mobile':
+            return VisiteurMobileSerializer
+        return super().get_serializer_class()
+
+    @action(detail=False, methods=['get'], url_path='mobile')
+    def mobile(self, request):
+        return self.list(request)
 
     # =========================================================
     # FILTRE PAR DATE
@@ -2386,6 +2410,7 @@ class AgentViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
     permission_map = {
         "list": ["view_agent"],
         "retrieve": ["view_agent"],
+        "mobile": ["view_agent"],
 
         "create": ["add_agent"],
         "update": ["change_agent"],
@@ -2424,6 +2449,15 @@ class AgentViewSet(EstablishmentScopeMixin, viewsets.ModelViewSet):
             )
 
         return queryset
+
+    def get_serializer_class(self):
+        if self.action == 'mobile':
+            return AgentMobileSerializer
+        return super().get_serializer_class()
+
+    @action(detail=False, methods=['get'], url_path='mobile')
+    def mobile(self, request):
+        return self.list(request)
 
     # --- ACTION : STATISTIQUES GLOBAL DASHBOARD ---
     @action(detail=False, methods=['get'])
@@ -2653,7 +2687,12 @@ class ArticleListCreateAPIView(APIView):
             request.user,
             'prison',
         ).order_by('-derniere_mise_a_jour')
-        serializer = ArticleSerializer(articles, many=True)
+        serializer_class = (
+            ArticleMobileSerializer
+            if request.query_params.get('mobile') == 'true'
+            else ArticleSerializer
+        )
+        serializer = serializer_class(articles, many=True)
         return Response(serializer.data)
 
     def post(self, request):

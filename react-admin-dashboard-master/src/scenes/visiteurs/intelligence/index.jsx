@@ -202,7 +202,7 @@ const IntelligenceDashboard = () => {
           <Paper elevation={0} sx={{ p: 4, borderRadius: '28px', bgcolor: RDC_COLORS.card, border: `1px solid ${alpha(RDC_COLORS.blue, 0.1)}` }}>
             <Typography variant="h6" sx={{ fontWeight: 800, mb: 4, color: RDC_COLORS.text }}>Analyse du Flux Hebdomadaire</Typography>
             <Box sx={{ height: 350, width: '100%' }}>
-              <ResponsiveContainer>
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={300}>
                 <AreaChart data={fluxHebdo}>
                   <defs>
                     <linearGradient id="colorRdc" x1="0" y1="0" x2="0" y2="1">
@@ -225,7 +225,7 @@ const IntelligenceDashboard = () => {
           <Paper elevation={0} sx={{ p: 4, borderRadius: '28px', bgcolor: RDC_COLORS.card, border: `1px solid ${alpha(RDC_COLORS.blue, 0.1)}`, height: '100%', display: 'flex', flexDirection: 'column' }}>
             <Typography variant="h6" sx={{ fontWeight: 800, mb: 2, color: RDC_COLORS.text }}>Nature des Visites</Typography>
             <Box sx={{ height: 280, width: '100%', flexGrow: 1 }}>
-              <ResponsiveContainer>
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={280}>
                 <PieChart>
                   <Pie data={repartitionMotifs} innerRadius={70} outerRadius={100} paddingAngle={5} dataKey="value">
                     {repartitionMotifs.map((entry, index) => (
