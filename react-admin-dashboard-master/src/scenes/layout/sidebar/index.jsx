@@ -152,27 +152,47 @@ const SideBar = () => {
     >
       {/* HEADER LOGO */}
       <Menu menuItemStyles={{ button: { ":hover": { background: "transparent" } } }}>
-        <MenuItem rootStyles={{ margin: "6px 0 12px 0", color: colors.gray[100] }}>
-          <Box display="flex" alignItems="center" justifyContent="space-between">
+        <MenuItem
+          rootStyles={{
+            margin: "6px 0 12px 0",
+            paddingInline: "8px",
+            color: colors.gray[100],
+          }}
+        >
+          <Box sx={{ display: "flex", alignItems: "center", width: "100%", minWidth: 0, gap: 0.5 }}>
             {!collapsed && (
-              <Box display="flex" alignItems="center" gap="12px">
+              <Box sx={{ display: "flex", alignItems: "center", flex: "1 1 0", minWidth: 0, gap: 1 }}>
                 <Box
                   component="img"
                   src={drapeauRdc}
                   alt="Drapeau RDC"
-                  sx={{ width: 38, height: 38, borderRadius: "8px", objectFit: "cover", boxShadow: "0 4px 12px rgba(0,51,102,.12)" }}
+                  sx={{ width: 34, height: 34, flexShrink: 0, borderRadius: "8px", objectFit: "cover", boxShadow: "0 4px 12px rgba(0,51,102,.12)" }}
                 />
-                <Box>
-                  <Typography variant="h6" fontWeight={900} color="#003366" sx={{ letterSpacing: .8, lineHeight: 1.1 }}>
+                <Box sx={{ minWidth: 0, flex: 1 }}>
+                  <Typography
+                    variant="subtitle2"
+                    fontWeight={900}
+                    color="#003366"
+                    sx={{ fontSize: "10px", letterSpacing: ".25px", lineHeight: 1.15, overflowWrap: "anywhere" }}
+                  >
                     SERVICES PÉNITENTIAIRES
                   </Typography>
-                  <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    sx={{ display: "block", mt: 0.25, fontSize: "8px", fontWeight: 700, lineHeight: 1.2, overflowWrap: "anywhere" }}
+                  >
                     République démocratique du Congo
                   </Typography>
                 </Box>
               </Box>
             )}
-            <IconButton onClick={() => setCollapsed(!collapsed)}>
+            <IconButton
+              size="small"
+              onClick={() => setCollapsed(!collapsed)}
+              sx={{ flexShrink: 0 }}
+              aria-label={collapsed ? "Développer le menu" : "Réduire le menu"}
+            >
               <MenuOutlined />
             </IconButton>
           </Box>
