@@ -70,10 +70,7 @@ const CartePrisons = () => {
   const [loadError, setLoadError] = useState("");
   const [retryCount, setRetryCount] = useState(0);
 
-  // 🌍 Fonds de carte
-  const mapTileUrl = isDark
-    ? "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
-    : "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png";
+  const mapTileUrl = "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png";
 
   // 🔥 FETCH DATA
   useEffect(() => {
@@ -250,7 +247,7 @@ const CartePrisons = () => {
               <MapContainer center={[-4.038, 21.758]} zoom={5} style={{ height: "100%", width: "100%" }} zoomControl={false}>
                 <TileLayer
                   url={mapTileUrl}
-                  attribution="&copy; OpenStreetMap contributors &copy; CARTO"
+                  attribution="&copy; OpenStreetMap contributors"
                 />
                 <ZoomControl position="bottomright" />
                 <HeatmapLayer heatData={heatData} />
